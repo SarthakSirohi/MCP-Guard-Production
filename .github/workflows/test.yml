@@ -17,12 +17,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - uses: actions/cache@v4 # the AI model, 300 MB
+      - uses: actions/cache@v6 # the AI model, 300 MB
         with:
           path: ~/.mcp-guard/models
           key: model-e06f9626-${{ runner.os }}

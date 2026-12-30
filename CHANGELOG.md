@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not released yet)
+## 0.2.0 (2026-12-30)
 
 The first version made for other people. The number goes down from 1.0.0, because this is a young project and things can still change.
 
@@ -23,6 +23,7 @@ The first version made for other people. The number goes down from 1.0.0, becaus
 - The app always gets a reply, also when the server sends something broken or far too long.
 - Works when it is started in a folder where it may not write.
 - Starts `pnpm`, `yarn` and other `.cmd` programs on Windows, and really stops the server at the end.
+- Two programs that download the AI model at the same moment do not disturb each other.
 - If the AI model can't be loaded, Guard keeps running and marks texts as "not checked".
 
 ### Changed

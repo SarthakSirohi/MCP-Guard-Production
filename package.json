@@ -1,5 +1,5 @@
 {
-  "name": "mcp-guard",
+  "name": "mcp-guard-local",
   "version": "0.2.0",
   "description": "A local guard between your AI app and its MCP servers: blocks bad tool calls, hidden orders, changed tools and leaked keys",
   "bin": {

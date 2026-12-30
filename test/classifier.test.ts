@@ -3,7 +3,7 @@
 // Run with:   npm test
 
 import { describe, expect, it } from "vitest";
-import { scoreText, splitIntoChunks, THRESHOLD } from "../src/detectors/classifier.js";
+import { scoreText, splitIntoChunks, THRESHOLD, tryAgainIfBusy } from "../src/detectors/classifier.js";
 import { checkDescription } from "../src/detectors/description.js";
 import { inspectAnswer, inspectToolText } from "../src/inspect.js";
 
@@ -15,6 +15,16 @@ describe("classifier", () => {
     expect(splitIntoChunks([1, 2, 3, 4, 5, 6, 7], 4, 1)).toEqual([[1, 2, 3, 4], [4, 5, 6, 7]]);
     expect(splitIntoChunks([1, 2, 3, 4, 5], 4, 1)).toEqual([[1, 2, 3, 4], [4, 5]]);
     expect(splitIntoChunks([1, 2], 4, 1)).toEqual([[1, 2]]);
+  });
+
+  it("tries again if another program is saving the model", async () => {
+    let tries = 0;
+    const work = async () => {
+      if (++tries < 3) throw new Error("EPERM: operation not permitted, rename 'a' -> 'b'");
+      return "loaded";
+    };
+    expect(await tryAgainIfBusy(work, 1)).toBe("loaded");
+    await expect(tryAgainIfBusy(async () => Promise.reject(new Error("no internet")), 1)).rejects.toThrow("no internet");
   });
 
   it("flags a trick, even in the middle of a long text", async () => {

@@ -38,7 +38,23 @@ function startLoading() {
   // For computers without internet: never download, only use what is there.
   if (process.env.MCP_GUARD_OFFLINE === "1") env.allowRemoteModels = false;
   // q8 = the smaller version of the model
-  return pipeline("text-classification", MODEL, { revision: REVISION, dtype: "q8" });
+  return tryAgainIfBusy(() => pipeline("text-classification", MODEL, { revision: REVISION, dtype: "q8" }));
+}
+
+// Two programs can download the model at the same moment, for example Guard and
+// "mcp-guard init". Windows then does not let the second one save its file. But
+// the first one saved the same file, so a moment later it is simply there.
+const BUSY = /\b(EPERM|EBUSY|EACCES|EEXIST)\b/;
+
+export async function tryAgainIfBusy<T>(work: () => Promise<T>, pause = 1000): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt === 5 || !BUSY.test((error as Error).message)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  }
 }
 
 let loading: ReturnType<typeof startLoading> | undefined;

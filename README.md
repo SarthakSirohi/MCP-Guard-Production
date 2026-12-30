@@ -25,7 +25,7 @@ flowchart LR
 You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```
-npm install -g https://github.com/SarthakSirohi/MCP-Guard-Production/releases/download/v0.2.0/mcp-guard-0.2.0.tgz
+npm install -g https://github.com/SarthakSirohi/MCP-Guard-Production/releases/download/v0.2.0/mcp-guard-local-0.2.0.tgz
 mcp-guard init
 ```
 
@@ -137,6 +137,10 @@ So the AI model alone is not enough, and Guard does not pretend that it is. That
 - [Work on Guard yourself](docs/development.md)
 - [Report a security problem](SECURITY.md)
 - [Changelog](CHANGELOG.md)
+
+## Contact
+
+Made by [Sarthak Sirohi](https://github.com/SarthakSirohi). Questions, ideas and bugs: [open an issue](https://github.com/SarthakSirohi/MCP-Guard-Production/issues).
 
 ## License
 
