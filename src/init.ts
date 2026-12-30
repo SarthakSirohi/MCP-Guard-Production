@@ -141,6 +141,37 @@ async function sayYes(question: string): Promise<boolean> {
   return /^y(es)?$/i.test(answer.trim());
 }
 
+// Shows how far the download is: "  42% (121 of 289 MB)". Nothing in the first
+// second, so you don't see it if the model is already on this computer.
+function showProgress() {
+  const startedAt = Date.now();
+  let shown = -1;
+  return (loaded: number, total: number) => {
+    const percent = total > 0 ? Math.floor((loaded / total) * 100) : 0;
+    // In a real terminal, one line that changes. Else a new line for every 10%.
+    const step = process.stdout.isTTY ? percent : Math.floor(percent / 10) * 10;
+    if (step <= shown || Date.now() - startedAt < 1000) return;
+    shown = step;
+    const text = `  ${percent}% (${Math.round(loaded / 1e6)} of ${Math.round(total / 1e6)} MB)`;
+    process.stdout.write(process.stdout.isTTY ? `\r${text}${percent === 100 ? "\n" : ""}` : text + "\n");
+  };
+}
+
+// "init" found nothing to do. Say why, and what you can do now.
+function nothingToProtect(guarded: number) {
+  if (guarded > 0) {
+    return "Guard is already in front of all your local servers. Did you add a new one? Then run this again: mcp-guard init";
+  }
+  const folder = path.join(os.homedir(), "Documents");
+  return `No local MCP servers were found, so there is nothing to protect yet.
+
+What now?
+  1. Add a server to Claude Code, Claude Desktop or Cursor. For example, one that
+     lets Claude Code read the files in one folder (choose your own folder):
+       claude mcp add --scope user files -- npx -y @modelcontextprotocol/server-filesystem "${folder}"
+  2. Run this again: mcp-guard init`;
+}
+
 const OPTIONS = ["--yes", "--no-classifier"];
 
 export async function runInit(action: "init" | "undo", args: string[]): Promise<number> {
@@ -182,17 +213,27 @@ export async function runInit(action: "init" | "undo", args: string[]): Promise<
 
   // First only look, and show what would change.
   const todo: string[] = [];
+  let guarded = 0; // already behind Guard
+  let web = 0; // with a web address
   for (const { app, file } of files.length ? files : settingsFiles()) {
     try {
-      const names = changeServers(readSettings(file).settings, change);
+      const { settings } = readSettings(file);
+      for (const server of serverLists(settings).flatMap((list) => Object.values(list))) {
+        if (server && isWrapped(server)) guarded++;
+        if (typeof server?.url === "string") web++;
+      }
+      const names = changeServers(settings, change);
       console.log(`${app} (${file}): ${names.length ? printable(redact(names.join(", "))) : "nothing to change"}`);
       if (names.length) todo.push(file);
     } catch (error) {
       console.log(`${app} (${file}): skipped, it could not be read: ${(error as Error).message}`);
     }
   }
+  if (action === "init" && web > 0) {
+    console.log(`Not protected: ${web} server${web > 1 ? "s" : ""} with a web address. Guard only works with local servers.`);
+  }
   if (todo.length === 0) {
-    console.log(action === "init" ? "No servers to protect were found." : "Guard is not in front of any server.");
+    console.log(action === "init" ? "\n" + nothingToProtect(guarded) : "Guard is not in front of any server.");
     return 0;
   }
 
@@ -213,15 +254,16 @@ export async function runInit(action: "init" | "undo", args: string[]): Promise<
     if (!fs.existsSync(homeFile("policy.yaml"))) fs.writeFileSync(homeFile("policy.yaml"), DEFAULT_POLICY, { mode: 0o600 });
     console.log(`Your rules are in ${policy ?? homeFile("policy.yaml")}`);
     if (!noClassifier) {
-      console.log("Getting the AI model ready (the first time, this downloads about 300 MB)...");
+      console.log("Getting the AI model ready (the first time, this downloads about 300 MB and takes a few minutes)...");
       try {
         const { loadClassifier } = await import("./detectors/classifier.js");
-        await loadClassifier();
+        await loadClassifier(showProgress());
       } catch (error) {
         console.log(`That did not work: ${(error as Error).message}. Guard tries again when it starts.`);
       }
     }
     console.log("Done. Start your AI app again. To go back: mcp-guard undo");
+    console.log("Will you add another server later? Then run mcp-guard init again, or Guard does not protect it.");
   } else {
     console.log("Done. Start your AI app again.");
   }

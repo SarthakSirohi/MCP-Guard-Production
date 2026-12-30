@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1 (2026-12-31)
+
+Problems that a new user runs into.
+
+### Fixed
+- **The AI in Claude Code did not see Guard's warning** if a server sends its answer as structured data, like the official files server does. The warning is now in there too.
+- No false alarm anymore for a tool that only says "DEPRECATED: Use another_tool instead", like `read_file` of the official files server.
+- `mcp-guard scan -- <command>` works in PowerShell too. PowerShell removes the `--`.
+
+### Better
+- `mcp-guard approve` shows which tools are blocked, and which ones work but have a warning. A tool that is fine now leaves the list by itself.
+- `mcp-guard init` says what to do if you have no servers yet, and which servers it can't protect.
+- `mcp-guard init` reminds you to run it again after you add a server.
+- `mcp-guard init` shows how far the download of the AI model is.
+
 ## 0.2.0 (2026-12-30)
 
 The first version made for other people. The number goes down from 1.0.0, because this is a young project and things can still change.

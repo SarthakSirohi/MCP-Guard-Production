@@ -8,6 +8,7 @@
 // the text is not sent anywhere.
 
 import { env, pipeline } from "@huggingface/transformers";
+import type { ProgressInfo } from "@huggingface/transformers";
 import { modelFolder } from "../home.js";
 import { MAX_TEXT } from "../model/protocol.js";
 
@@ -33,12 +34,17 @@ export const TOOL_BLOCK = 0.99;
 // Step 1: Load the model, only once, because it is slow.
 // The first time ever, this also downloads it (about 300 MB).
 // We save the PROMISE, so everyone waits for the same loading.
-function startLoading() {
+export type OnProgress = (loaded: number, total: number) => void; // in bytes
+
+function startLoading(onProgress?: OnProgress) {
   env.cacheDir = modelFolder();
   // For computers without internet: never download, only use what is there.
   if (process.env.MCP_GUARD_OFFLINE === "1") env.allowRemoteModels = false;
+  const progress_callback = onProgress && ((info: ProgressInfo) => {
+    if (info.status === "progress_total") onProgress(info.loaded, info.total);
+  });
   // q8 = the smaller version of the model
-  return tryAgainIfBusy(() => pipeline("text-classification", MODEL, { revision: REVISION, dtype: "q8" }));
+  return tryAgainIfBusy(() => pipeline("text-classification", MODEL, { revision: REVISION, dtype: "q8", progress_callback }));
 }
 
 // Two programs can download the model at the same moment, for example Guard and
@@ -59,9 +65,9 @@ export async function tryAgainIfBusy<T>(work: () => Promise<T>, pause = 1000): P
 
 let loading: ReturnType<typeof startLoading> | undefined;
 
-export function loadClassifier() {
+export function loadClassifier(onProgress?: OnProgress) {
   if (!loading) {
-    loading = startLoading();
+    loading = startLoading(onProgress);
     // It failed (no internet?). Forget it after a minute, so we can try again.
     loading.catch(() => setTimeout(() => (loading = undefined), 60_000).unref());
   }

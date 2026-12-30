@@ -48,12 +48,28 @@ it("puts Guard in front of every local server, and undo puts it back", () => {
   const [backup] = fs.readdirSync(path.join(home, "guard", "backups"));
   expect(fs.readFileSync(path.join(home, "guard", "backups", backup), "utf8")).toBe(before);
 
-  expect(run("init", "--yes", "--no-classifier").stdout).toContain("nothing to change"); // not twice
+  const again = run("init", "--yes", "--no-classifier").stdout; // not twice
+  expect(again).toContain("nothing to change");
+  expect(again).toContain("already in front of all your local servers");
 
   expect(run("undo", "--yes").status).toBe(0);
   const back = JSON.parse(fs.readFileSync(file, "utf8"));
   expect(back.mcpServers).toEqual(settings.mcpServers);
   expect(back.projects["C:/work"].mcpServers.db).toEqual({ command: "node", args: [] });
+});
+
+it("says what to do when there is nothing to protect", () => {
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { web: settings.mcpServers.web } }));
+  const { status, stdout } = run("init", "--yes", "--no-classifier");
+  expect(status).toBe(0);
+  expect(stdout).toContain("Not protected: 1 server with a web address");
+  expect(stdout).toContain("claude mcp add");
+  expect(stdout).toContain("Run this again: mcp-guard init");
+});
+
+it("says that a server you add later needs init again", () => {
+  fs.writeFileSync(file, JSON.stringify(settings));
+  expect(run("init", "--yes", "--no-classifier").stdout).toContain("run mcp-guard init again");
 });
 
 it("changes nothing without a yes, or if the file is broken", () => {

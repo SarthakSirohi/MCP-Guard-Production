@@ -7,9 +7,10 @@ import { VERSION } from "./version.js";
 const HELP = `MCP Guard ${VERSION}: a local guard between your AI app and its MCP servers
 
   mcp-guard init                 put Guard in front of your servers
+                                 (run it again after you add a new server)
   mcp-guard undo                 take it away again
   mcp-guard log [number]         show the last things Guard blocked or warned about
-  mcp-guard approve              show the tools that wait for your approval
+  mcp-guard approve              show the tools that are blocked or have a warning
   mcp-guard approve <tool>       allow this tool, exactly as it is now
   mcp-guard scan -- <command>    check the tools of one server, once
                                  (this RUNS the server: see the README)
@@ -52,8 +53,17 @@ async function runApprove(tool: string | undefined) {
   }
 
   const waiting = Object.entries(readWaiting());
-  for (const [key, { tool, reason, description }] of waiting) {
-    console.log(printable(`${tool}\n  server and tool: ${key}\n  why: ${reason}\n  its description now: ${description}\n`));
+  const groups = [
+    { title: "BLOCKED. Your AI can't use these tools until you approve them:", blocked: true },
+    { title: "WARNING ONLY. These tools work, but Guard is not sure about their text. Approve one to stop the warning:", blocked: false },
+    { title: "FROM AN OLDER VERSION of Guard, blocked or with a warning:", blocked: undefined },
+  ];
+  for (const { title, blocked } of groups) {
+    const tools = waiting.filter(([, entry]) => entry.blocked === blocked);
+    if (tools.length) console.log(title + "\n");
+    for (const [key, { tool, reason, description }] of tools) {
+      console.log(printable(`${tool}\n  server and tool: ${key}\n  why: ${reason}\n  its description now: ${description}\n`));
+    }
   }
   console.log(waiting.length ? "Read each description. If you trust the tool: mcp-guard approve <tool>" : "No tools are waiting.");
   return 0;

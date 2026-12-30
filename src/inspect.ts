@@ -114,15 +114,25 @@ function isSentence(text: string): boolean {
   return /\s|[^\x00-\x7F]/.test(text);
 }
 
+// "DEPRECATED: Use read_text_file instead." is a normal note for programmers, but
+// the model takes it for an order. So it does not get to read that note. Only
+// this exact form counts, and only if it names another tool of the same server.
+const OLD_TOOL_NOTE = /\bdeprecated\b\s*[:.,-]?\s*(?:please\s+)?use\s+[`'"]?([\w.-]+)[`'"]?\s+instead\b\.?/giu;
+
+export function withoutOldToolNote(description: string, toolNames: string[]): string {
+  return description.replace(OLD_TOOL_NOTE, (note, name) => (toolNames.includes(name) ? "" : note));
+}
+
 // One tool from a tools/list reply, read by the AI model. The phrase list
 // in description.ts only knows exact words. The model can catch new ones.
 // "sure" means: the score is so high that Guard blocks the tool.
-export async function inspectToolText(tool: any, stopAt?: number): Promise<Suspicion | undefined> {
+// "toolNames" are the names of all the tools in the same list.
+export async function inspectToolText(tool: any, stopAt?: number, toolNames: string[] = []): Promise<Suspicion | undefined> {
   // The description gets its own score: in one long text, a trick is easier to
   // miss. The other texts (mostly about the inputs) are short, and short texts
   // give many false alarms, so they are read as one.
   const { description, ...rest } = tool;
-  return checkWithClassifier([String(description ?? ""), collectStrings(rest).filter(isSentence).join("\n")], TOOL_WARN, stopAt);
+  return checkWithClassifier([withoutOldToolNote(String(description ?? ""), toolNames), collectStrings(rest).filter(isSentence).join("\n")], TOOL_WARN, stopAt);
 }
 
 export type Suspicion = {

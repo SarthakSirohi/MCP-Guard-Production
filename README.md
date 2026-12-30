@@ -31,7 +31,9 @@ mcp-guard init
 
 `init` finds the MCP servers in the settings of Claude Code, Claude Desktop and Cursor, shows you the list, and asks before it changes anything. It saves a copy of your settings first. Close these apps before you say yes, and start them again after.
 
-The first time, it downloads an AI model (about 300 MB). The model runs on your computer: Guard does not send your data anywhere.
+**Did you add a new MCP server later? Run `mcp-guard init` again.** Until then, Guard does not protect the new one.
+
+The first time, it downloads an AI model (about 300 MB). That can take a few minutes, and you see how far it is. The model runs on your computer: Guard does not send your data anywhere.
 
 To take Guard away again: `mcp-guard undo`.
 
@@ -49,10 +51,10 @@ To take Guard away again: `mcp-guard undo`.
 
 | Command | What it does |
 |---|---|
-| `mcp-guard init` | Puts Guard in front of your servers |
+| `mcp-guard init` | Puts Guard in front of your servers. Run it again after you add a server |
 | `mcp-guard undo` | Takes it away again |
 | `mcp-guard log` | Shows the last things that were blocked or flagged |
-| `mcp-guard approve` | Shows the tools that wait for your approval |
+| `mcp-guard approve` | Shows the tools that are blocked, and the ones that work but have a warning |
 | `mcp-guard approve <tool>` | Allows a tool, exactly as it is now. If it changes again, it is blocked again |
 | `mcp-guard scan -- <command>` | Checks the tools of one server, once. **This runs the server**, so see [Scan a server](docs/scanner.md) first |
 

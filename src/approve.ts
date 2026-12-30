@@ -17,7 +17,9 @@ const waitingFile = () => homeFile("waiting.json");
 
 const waitingSchema = z.record(
   z.string(),
-  z.object({ tool: z.string(), hash: z.string(), reason: z.string(), description: z.string() }),
+  // "blocked: false" = the tool works, Guard only warned about it.
+  // Lists from version 0.2.0 do not have this field yet.
+  z.object({ tool: z.string(), hash: z.string(), reason: z.string(), description: z.string(), blocked: z.boolean().optional() }),
 );
 export type WaitingList = z.infer<typeof waitingSchema>;
 
@@ -39,17 +41,32 @@ export function readWaiting(): WaitingList {
 }
 
 // Put a tool on the waiting list.
-export function addWaiting(server: string, tool: any, reason: string) {
+export function addWaiting(server: string, tool: any, reason: string, blocked: boolean) {
   try {
     withLock(pinsFile(), () => {
       // A bad server could send endless tools, so keep only the last 500.
       const others = Object.entries(readWaiting()).filter(([key]) => key !== pinKey(server, tool)).slice(-499);
       const description = String(tool?.description ?? "").slice(0, 2000);
-      const entry = { tool: String(tool?.name), hash: hashTool(tool), reason, description };
+      const entry = { tool: String(tool?.name), hash: hashTool(tool), reason, description, blocked };
       save(waitingFile(), Object.fromEntries([...others, [pinKey(server, tool), entry]]));
     });
   } catch {
     // The tool is blocked anyway. Only "approve" won't know about it.
+  }
+}
+
+// These tools are fine now (the server or Guard was updated), so they do not
+// have to wait anymore.
+export function removeWaiting(keys: string[]) {
+  if (keys.length === 0) return;
+  try {
+    withLock(pinsFile(), () => {
+      const waiting = readWaiting();
+      for (const key of keys) delete waiting[key];
+      save(waitingFile(), waiting);
+    });
+  } catch {
+    // Then they stay on the list. That does no harm.
   }
 }
 

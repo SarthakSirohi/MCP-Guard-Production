@@ -46,4 +46,4 @@ On Windows, if `npm test` says that Vitest failed to find the runner, open the f
 
 1. Change the version in `package.json` and the date in `CHANGELOG.md`.
 2. `git tag v0.2.0` and `git push --tags`. [release.yml](../.github/workflows/release.yml) tests it and puts the package on the release page. It also explains how to publish to npm.
-3. Put the new version in the install command in the README.
+3. Publish it to npm: `npm publish --access public`. npm asks you to approve it in your browser.

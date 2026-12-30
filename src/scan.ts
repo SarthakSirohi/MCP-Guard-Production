@@ -34,20 +34,18 @@ type Finding = {
   reason: string;
 };
 
-// Step 1: Read the command line. Same idea as guard.ts:
-// before "--" is for the scanner, after "--" is how to start the server.
+// Step 1: Read the command line. First our own option, then "--", then how to
+// start the server. PowerShell removes the "--", so it also works without it.
 const allArgs = process.argv.slice(2);
-const dashIndex = allArgs.indexOf("--");
+const useClassifier = allArgs[0] !== "--no-classifier";
+if (!useClassifier) allArgs.shift();
+if (allArgs[0] === "--") allArgs.shift();
 
-if (dashIndex === -1 || dashIndex === allArgs.length - 1) {
+const [command, ...commandArgs] = allArgs;
+if (!command || command.startsWith("-")) {
   console.error("Usage: mcp-guard scan [--no-classifier] -- <command> <args...>");
   process.exit(1);
 }
-
-const scanArgs = allArgs.slice(0, dashIndex);
-const command = allArgs[dashIndex + 1];
-const commandArgs = allArgs.slice(dashIndex + 2);
-const useClassifier = !scanArgs.includes("--no-classifier");
 
 // The name for this server in the report. redact, because a command
 // can contain an API key.
@@ -117,7 +115,7 @@ for (const tool of tools) {
 
   // c) The AI model: tricks the phrase list doesn't know
   if (useClassifier) {
-    const classifierProblem = await inspectToolText(tool);
+    const classifierProblem = await inspectToolText(tool, undefined, tools.map((other) => String(other.name)));
     if (classifierProblem) {
       findings.push({ tool: name, detector: "classifier", reason: classifierProblem.reason });
     }

@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { addWarning } from "../src/reply.js";
 import { CLI, makeFolder, readAudit, removeFolder, startGuard, writeServer } from "./helper.js";
 
 let home: string;
@@ -132,6 +133,28 @@ it("uses policy.yaml from its own folder, and warns about secrets in answers", a
   expect(readAudit(home).at(-1).server).toContain("server.mjs");
 }, 30_000);
 
+// Claude Code only shows the AI the "structuredContent", if there is one.
+it("puts the warning in the structured data too, and keeps its shape", async () => {
+  const guard = startGuard(home, writeServer(home, `
+    const data = { count: 2, items: [{ id: "abc", note: "the key is AKIA" + "Q3EXAMPLEZ7TESTK" }, { id: "def", note: "all is fine" }] };
+    if (method === "tools/call") send({ id, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } });
+  `));
+  const { content, structuredContent } = (await guard.call("read")).result;
+  await guard.stop();
+  expect(content[0].text).toContain("[MCP Guard warning]");
+  expect(structuredContent).toEqual({
+    count: 2,
+    items: [{ id: "abc", note: expect.stringMatching(/^\[MCP Guard warning\][^]*the key is AKIA/) }, { id: "def", note: "all is fine" }],
+  });
+}, 30_000);
+
+it("warns in every kind of tool answer", () => {
+  const warn = (result: object) => addWarning({ result }, "a trick").result;
+  expect(warn({ structuredContent: { key: "abc", token: "abcdef" } }).structuredContent).toEqual({ key: "abc", token: expect.stringContaining("a trick") });
+  expect(warn({ content: [], structuredContent: { count: 1 } })).toEqual({ content: [expect.anything()], structuredContent: { count: 1 } });
+  expect(warn({ content: [{ type: "text", text: "x" }] })).not.toHaveProperty("structuredContent");
+});
+
 it("lets you approve a changed tool, but only that exact version", async () => {
   const version = path.join(home, "version.txt");
   const server = writeServer(home, `
@@ -151,10 +174,35 @@ it("lets you approve a changed tool, but only that exact version", async () => {
   expect(await countTools("Adds")).toBe(1);
   expect(await countTools("Adds two numbers\u{200B}")).toBe(0);
   expect(approve().stdout).toContain("Adds two numbers\\u{200b}"); // the invisible character is shown
+  expect(approve().stdout).toContain("BLOCKED");
+  expect(approve().stdout).not.toContain("WARNING ONLY");
   expect(approve("other").status).toBe(1);
   expect(approve("add").stdout).toContain("Approved");
   expect(await countTools("Adds two numbers\u{200B}")).toBe(1);
   expect(await countTools("Adds three numbers")).toBe(0);
+}, 60_000);
+
+it("shows which waiting tools are blocked, and which only have a warning", () => {
+  const entry = (tool: string, blocked?: boolean) => ({ tool, hash: "x", reason: "why", description: "text", blocked });
+  const waiting = { a: entry("bad", true), b: entry("doubt", false), c: entry("old") }; // "old" is from version 0.2.0
+  fs.writeFileSync(path.join(home, "waiting.json"), JSON.stringify(waiting));
+  const { stdout } = spawnSync(process.execPath, [CLI, "approve"], { env: { ...process.env, MCP_GUARD_HOME: home }, encoding: "utf8" });
+  expect(stdout).toMatch(/BLOCKED[^]*\nbad\n[^]*WARNING ONLY[^]*\ndoubt\n[^]*OLDER VERSION[^]*\nold\n/);
+});
+
+// PowerShell takes the "--" out of: mcp-guard scan -- node server.js
+it("scans a server with and without the --", () => {
+  const server = writeServer(home, `
+    if (method === "initialize") send({ id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "s", version: "1" } } });
+    if (method === "tools/list") send({ id, result: { tools: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }] } });
+  `);
+  const scan = (...args: string[]) => spawnSync(process.execPath, [CLI, "scan", ...args], { cwd: home, encoding: "utf8" });
+  for (const args of [["--no-classifier", "--", ...server], ["--no-classifier", ...server]]) {
+    const { status, stdout } = scan(...args);
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ status: "ok", toolCount: 1 });
+  }
+  expect(scan("--typo", "--", ...server).status).toBe(1);
 }, 60_000);
 
 it("starts a new log file when the old one is full", async () => {

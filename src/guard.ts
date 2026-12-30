@@ -15,9 +15,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
-import { addWaiting, isApproved, printable } from "./approve.js";
+import { addWaiting, isApproved, printable, readWaiting, removeWaiting } from "./approve.js";
 import { setAuditServer, writeAudit } from "./audit.js";
-import { loadPins } from "./detectors/pins.js";
+import { loadPins, pinKey } from "./detectors/pins.js";
 import { findSecret, redact } from "./detectors/secrets.js";
 import { homeFile, homeFolder, makeHomeFolder } from "./home.js";
 import { blockedTools, inspectAnswer, inspectToHost, inspectToolText, inspectToServer, inspectTool, setScorer } from "./inspect.js";
@@ -164,6 +164,9 @@ async function checkToolList(reply: any) {
   if (!Array.isArray(reply.result.tools)) return reply; // not a normal list
 
   const stopAt = Date.now() + TOOL_LIST_TIME;
+  const toolNames = reply.result.tools.map((tool: any) => String(tool?.name));
+  const waiting = readWaiting();
+  const fineNow: string[] = []; // on the waiting list, but nothing is wrong anymore
   const tools = [];
   for (const tool of reply.result.tools) {
     const name = String(tool?.name);
@@ -175,17 +178,18 @@ async function checkToolList(reply: any) {
     if (reason) {
       log(`ALERT: tool "${name}" is blocked: ${reason}. ${howToApprove}`);
       record("block", reason);
-      addWaiting(serverName, tool, reason);
+      addWaiting(serverName, tool, reason, true);
       continue;
     }
 
     uncheckedTools.delete(name);
-    const found = useClassifier && !isApproved(serverName, tool) ? await inspectToolText(tool, stopAt) : undefined;
+    const found = useClassifier && !isApproved(serverName, tool) ? await inspectToolText(tool, stopAt, toolNames) : undefined;
+    if (!found && useClassifier && Object.hasOwn(waiting, pinKey(serverName, tool))) fineNow.push(pinKey(serverName, tool));
     if (found) {
       const block = found.sure || blockFlagged;
       log(`ALERT: the text of tool "${name}" is flagged: ${found.reason}${block ? ", so it is blocked" : ""}. ${howToApprove}`);
       record(block ? "block" : "flag", found.reason);
-      if (!found.unchecked) addWaiting(serverName, tool, found.reason);
+      if (!found.unchecked) addWaiting(serverName, tool, found.reason, block);
       if (block) {
         // Calling it is blocked too. But a tool that was only not checked YET
         // gets another chance with the next list.
@@ -195,6 +199,7 @@ async function checkToolList(reply: any) {
     }
     tools.push(tool);
   }
+  removeWaiting(fineNow);
   return { ...reply, result: { ...reply.result, tools } };
 }
 
