@@ -1,4 +1,5 @@
-# Runs the type check and the tests on every push and pull request.
+# Runs the type check and the tests on every push and pull request,
+# on every system that Guard supports.
 name: Tests
 
 on: [push, pull_request]
@@ -8,14 +9,34 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-latest # the system Guard was built and tested on
+    strategy:
+      fail-fast: false # one system fails? Still show the others
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
+      - uses: actions/cache@v4 # the AI model, 300 MB
+        with:
+          path: ~/.mcp-guard/models
+          key: model-e06f9626-${{ runner.os }}
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+      # Install it like a user does: from the package, in an empty folder.
+      - name: Try the package
+        shell: bash
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/user" && cd "$RUNNER_TEMP/user"
+          npm init -y > /dev/null
+          npm install ../*.tgz
+          npx mcp-guard --version
+          npx mcp-guard help

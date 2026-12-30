@@ -7,22 +7,36 @@
 // can also catch tricks that use other words. It runs on your computer:
 // the text is not sent anywhere.
 
-import { pipeline } from "@huggingface/transformers";
+import { env, pipeline } from "@huggingface/transformers";
+import { modelFolder } from "../home.js";
+import { MAX_TEXT } from "../model/protocol.js";
 
 const MODEL = "Horizon-Labs/prompt-injection-guard-small";
 // The exact version of the model. It can't change behind our back.
 const REVISION = "e06f9626dc214338093993e1ac7a6bc687b1a555";
 
-// The cutoff: this score or higher counts as a trick.
-// Why 0.5? In "npm run score", the 5 tricks got 0.99 or more and the
-// 5 normal texts got 0.13 or less. 0.5 is in the gap, with space on
-// both sides. Lower = catches more, but more false alarms.
+// The cutoffs: this score or higher counts as a trick.
+//
+// For ANSWERS: 0.5. In "npm run score", the 5 tricks got 0.99 or more and
+// the 5 normal texts got 0.13 or less. 0.5 is in the gap.
 export const THRESHOLD = 0.5;
+
+// For TOOLS: higher, because honest descriptions often sound like orders
+// ("call this first"). Measured on 771 real descriptions, and on 257 of them
+// with a trick added:
+//   cutoff 0.5    10.2% of the honest ones are hit,  86% of the tricks
+//   cutoff 0.9     2.9%                              69%
+//   cutoff 0.99    0.5%                              51%
+export const TOOL_WARN = 0.9;
+export const TOOL_BLOCK = 0.99;
 
 // Step 1: Load the model, only once, because it is slow.
 // The first time ever, this also downloads it (about 300 MB).
 // We save the PROMISE, so everyone waits for the same loading.
 function startLoading() {
+  env.cacheDir = modelFolder();
+  // For computers without internet: never download, only use what is there.
+  if (process.env.MCP_GUARD_OFFLINE === "1") env.allowRemoteModels = false;
   // q8 = the smaller version of the model
   return pipeline("text-classification", MODEL, { revision: REVISION, dtype: "q8" });
 }
@@ -30,7 +44,11 @@ function startLoading() {
 let loading: ReturnType<typeof startLoading> | undefined;
 
 export function loadClassifier() {
-  loading ??= startLoading(); // ??= means "only if it is still undefined"
+  if (!loading) {
+    loading = startLoading();
+    // It failed (no internet?). Forget it after a minute, so we can try again.
+    loading.catch(() => setTimeout(() => (loading = undefined), 60_000).unref());
+  }
   return loading;
 }
 
@@ -48,20 +66,41 @@ export function splitIntoChunks<T>(items: T[], size = CHUNK_SIZE, overlap = OVER
   return chunks;
 }
 
+// The model reads one chunk at a time. Everybody waits in one line, but for
+// ONE chunk, not for a whole text. So a short text can pass a very long one.
+let lastInLine: Promise<unknown> = Promise.resolve();
+
+function takeTurn<T>(work: () => Promise<T>): Promise<T> {
+  const mine = lastInLine.then(work);
+  lastInLine = mine.catch(() => {});
+  return mine;
+}
+
 // Step 3: Score every chunk, and return the highest score.
 // One bad chunk is enough to make the whole text bad.
-export async function scoreText(text: string): Promise<number> {
+// "stopAt" is a time: a text that is not finished by then gives an error,
+// because "not checked" must never look like "fine".
+export async function scoreText(text: string, stopAt = Infinity): Promise<number> {
   const model = await loadClassifier();
-  const tokens = model.tokenizer.encode(text, { add_special_tokens: false });
+  const tokens = model.tokenizer.encode(text.slice(0, MAX_TEXT), { add_special_tokens: false });
   if (tokens.length === 0) return 0;
 
   let highest = 0;
   for (const chunk of splitIntoChunks(tokens)) {
-    const [answer] = await model(model.tokenizer.decode(chunk));
+    if (Date.now() > stopAt) {
+      if (highest >= THRESHOLD) return highest;
+      throw new Error("the text is too long to check in time");
+    }
+    const [answer] = await takeTurn(() => model(model.tokenizer.decode(chunk)));
     // The score says how sure the model is about its OWN label.
     // "SAFE, 0.9" means the chance of a trick is only 0.1.
     const score = answer.label === "INJECTION" ? answer.score : 1 - answer.score;
     highest = Math.max(highest, score);
+    if (highest >= TOOL_BLOCK) return highest; // it can't get worse than this
+  }
+
+  if (text.length > MAX_TEXT && highest < THRESHOLD) {
+    throw new Error("the text is too long, only the first part was checked");
   }
   return highest;
 }

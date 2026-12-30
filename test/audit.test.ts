@@ -36,7 +36,7 @@ it("logs a call before it is sent, so a crash still leaves a trace", async () =>
   const child = spawn(
     process.execPath,
     [tsx, guard, "--no-classifier", "--", process.execPath, "server.mjs"],
-    { cwd: base, stdio: ["pipe", "ignore", "ignore"] },
+    { cwd: base, env: { ...process.env, MCP_GUARD_HOME: base }, stdio: ["pipe", "ignore", "ignore"] },
   );
   const closed = new Promise((resolve) => child.once("close", resolve));
 

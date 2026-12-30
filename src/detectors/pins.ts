@@ -3,16 +3,15 @@
 // The first time we see a tool, we save its fingerprint (a "pin"). If it is
 // different later, the server changed the tool behind our back ("rug pull").
 //
-// The change was OK? Delete the tool's line from .mcp-guard/pins.json
-// and restart Guard. The tool then gets a new pin.
+// The change was OK? Run "mcp-guard approve <tool>" (see approve.ts).
 
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
+import { homeFile, writeWhole } from "../home.js";
 
-// Created in the folder Guard was started from.
-const PINS_FILE = path.join(".mcp-guard", "pins.json");
+export const pinsFile = () => homeFile("pins.json");
 
 // One line per tool:   "server -> tool": "fingerprint"
 const pinsSchema = z.record(z.string(), z.string());
@@ -38,7 +37,7 @@ export function hashTool(tool: any): string {
 // Several Guards can share one pins file. If two change it at the same moment,
 // one of them loses its pin. So each Guard first makes a "lock" folder: only
 // one can succeed, and the others wait until it is gone.
-function withLock<T>(file: string, work: () => T): T {
+export function withLock<T>(file: string, work: () => T): T {
   const lock = file + ".lock";
   fs.mkdirSync(path.dirname(file), { recursive: true });
 
@@ -66,21 +65,23 @@ function withLock<T>(file: string, work: () => T): T {
   }
 }
 
-function readPins(file: string): Record<string, string> {
+export function readPins(file: string): Record<string, string> {
   if (!fs.existsSync(file)) return {};
   return pinsSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
 }
 
 // Read the saved pins. Throws an error if the file is broken.
-export function loadPins(file = PINS_FILE): Record<string, string> {
+export function loadPins(file = pinsFile()): Record<string, string> {
   if (!fs.existsSync(file)) return {};
   return withLock(file, () => readPins(file));
 }
 
+export const pinKey = (server: string, tool: any) => `${server} -> ${tool?.name}`;
+
 // Step 3: Compare a tool with its pin, or pin it if it is new.
 // Returns the reason for blocking, or undefined if it is fine.
-export function checkPin(server: string, tool: any, file = PINS_FILE): string | undefined {
-  const key = `${server} -> ${tool.name}`;
+export function checkPin(server: string, tool: any, file = pinsFile()): string | undefined {
+  const key = pinKey(server, tool);
   const hash = hashTool(tool);
 
   return withLock(file, () => {
@@ -90,7 +91,7 @@ export function checkPin(server: string, tool: any, file = PINS_FILE): string | 
     }
 
     pins[key] = hash;
-    fs.writeFileSync(file, JSON.stringify(pins, null, 2) + "\n");
+    writeWhole(file, JSON.stringify(pins, null, 2) + "\n");
     return undefined;
   });
 }

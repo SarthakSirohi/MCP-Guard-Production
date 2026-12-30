@@ -1,267 +1,143 @@
 # MCP Guard
 
-A security guard that sits between your AI app (like Claude Code) and an MCP server.
+A security guard that runs on your computer, between your AI app (Claude Code, Claude Desktop, Cursor) and its MCP servers.
 
-## The problem
-
-An MCP server gives your AI new tools, and the AI trusts what the server says. A bad server can hide orders in a tool's description or answer, change a tool after you approved it, or receive a password that the AI should never have sent. MCP Guard reads every message between the two, blocks what breaks the rules, and writes down every tool call.
-
-The same checks also come as a **scanner**, which checks a server's tools once and writes a report. See [Scan a server once](#scan-a-server-once).
-
-## How it works
+An MCP server gives your AI new tools, and the AI trusts what the server says. A bad server can hide orders in a tool's description or answer, change a tool after you approved it, or receive a password that the AI should never have sent. Guard reads every message between the two, blocks what breaks the rules, and writes down every tool call.
 
 ```mermaid
 flowchart LR
-    App["AI app<br/>(Claude Code)"]
-    subgraph Guard["MCP Guard"]
-        Out["Check each tool call<br/>your policy, secrets"]
+    App["AI app"]
+    subgraph Guard["MCP Guard (on your computer)"]
+        Out["Check each tool call<br/>your rules, secrets"]
         Back["Check what comes back<br/>descriptions, changed tools,<br/>AI classifier"]
     end
     Server["MCP server"]
-    Log[("audit.jsonl")]
 
     App -->|tool call| Out
     Out -->|allowed| Server
     Server -->|tool list or answer| Back
-    Back -->|clean or flagged| App
+    Back -->|clean, or with a warning| App
     Out -.->|blocked, with the reason| App
-    Guard -.-> Log
 ```
 
-- **Blocked:** it is not passed along. For a tool call, the AI gets the reason instead of an answer.
-- **Flagged:** Guard writes a warning, but the AI **still gets** the tool or the answer. To block these too, add `onFlag: block` to your [policy](#example-policy).
+## Start
 
-## Install
-
-You need [Git](https://git-scm.com) and [Node.js](https://nodejs.org) 22 (tested with 22.18 on Windows).
+You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```
-git clone https://github.com/SarthakSirohi/MCP-Guard.git MCP-guard
-cd MCP-guard
-npm install
+npm install -g https://github.com/SarthakSirohi/MCP-Guard-Production/releases/download/v0.2.0/mcp-guard-0.2.0.tgz
+mcp-guard init
 ```
 
-### Check that it works
+`init` finds the MCP servers in the settings of Claude Code, Claude Desktop and Cursor, shows you the list, and asks before it changes anything. It saves a copy of your settings first. Close these apps before you say yes, and start them again after.
 
-This starts Guard in front of a fake evil server. It does no harm.
+The first time, it downloads an AI model (about 300 MB). The model runs on your computer: Guard does not send your data anywhere.
 
-```
-npm run inspect:evil
-```
+To take Guard away again: `mcp-guard undo`.
 
-1. Your browser opens. Click **Connect**.
-2. Open the **Tools** tab and click **List Tools**. The server has 4 tools, but you see only 3. Guard hid `poisoned`, because its description contains hidden orders.
-3. Click `read_page`, then **Run Tool**. You still get the answer, but the log shows an `ALERT`.
+## What it does
 
-The first time, Guard downloads a 300 MB AI model, so step 3 can take a few minutes. The model runs on your computer. Press Ctrl+C in the terminal to stop.
-
-### Protect a real server
-
-This example guards the official filesystem server.
-
-**1.** Save the [example policy](#example-policy) below as `my-policy.yaml` in the `MCP-guard` folder. Change the folder under `roots` to one of yours.
-
-**2.** In the project where you use Claude Code, create a file called `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "files": {
-      "command": "node",
-      "args": [
-        "C:/path/to/MCP-guard/node_modules/tsx/dist/cli.mjs",
-        "C:/path/to/MCP-guard/src/guard.ts",
-        "--policy", "C:/path/to/MCP-guard/my-policy.yaml",
-        "--",
-        "npx", "-y", "@modelcontextprotocol/server-filesystem", "C:/path/to/your/folder"
-      ]
-    }
-  }
-}
-```
-
-Replace the 4 paths with your own. Use full paths and `/`, also on Windows.
-
-To guard a different server, replace everything after `"--"` with the command that starts it.
-
-**3.** Start Claude Code in that project and approve the `files` server. Then ask it to list the files in your folder.
-
-Guard creates `audit.jsonl` (the log) and `.mcp-guard/` (its memory of your tools) in that project. Add both to your `.gitignore`.
-
-In the log, each request that Guard passes along has two lines: `sent` and `finished`. If there is no `finished` line, no reply ever came, for example because the server crashed.
-
-### If something goes wrong
-
-| Problem | Fix |
+| Problem | What Guard does |
 |---|---|
-| Guard stops with `could not load the policy` | Check the path after `--policy`, and that every folder under `roots` exists |
-| Guard stops with `could not load the classifier` | The model could not be downloaded. Check your internet, or add `"--no-classifier"` before the `"--"` |
-| A tool is missing | Look for its name in `audit.jsonl`, or check your `allow` and `deny` lists |
-| `the tool changed since it was pinned` | The server changed the tool. If you expected that, delete the tool's line in `.mcp-guard/pins.json` and restart |
-| `the pin could not be checked` | Guard must be able to write to the folder it was started in |
-| `the pins file is locked` | A Guard crashed while saving. Close all Guards and delete the folder `.mcp-guard/pins.json.lock` |
-
-## Scan a server once
-
-Guard protects you **while** you use a server. The scanner checks a server **once**. It starts the server, reads its tool list, checks every tool with Guard's detectors, adds one line to `scan-results.jsonl`, and stops.
-
-```
-npm run scan -- -- npx tsx examples/evil-server.ts
-```
-
-To skip the AI model, add `--no-classifier` before the second `--`.
-
-Each line of the report has:
-
-| Field | Meaning |
-|---|---|
-| `status` | `ok`, or `failed` with an `error` (many servers crash without an API key) |
-| `serverInfo` | the name and version the server gives |
-| `toolCount` | how many tools it has |
-| `findings` | for each problem: the tool, which detector found it (`description`, `secret` or `classifier`), and why |
-| `tools` | the full text of every tool, so you can check findings later without scanning again |
-
-A finding is a **clue, not proof**. Check each one by hand with the [5 questions](research/judging-rules.md).
-
-**Scanning runs the server's code.** Only scan servers you don't know inside the Docker test room below, never directly on your computer.
-
-### The Docker test room
-
-You need [Docker Desktop](https://www.docker.com/products/docker-desktop/). Build the test room once, and again after you change the code:
-
-```
-docker build -t mcp-guard-sandbox .
-```
-
-Then scan one server inside it (PowerShell or Git Bash):
-
-```
-docker run --rm --cap-drop ALL --security-opt no-new-privileges --memory 1g --cpus 1 -v "${PWD}/results:/app/results" mcp-guard-sandbox -- npx -y @modelcontextprotocol/server-filesystem /tmp
-```
-
-The box has none of your files, keys or logins. It shares only the `results/` folder, so the report comes out in `results/scan-results.jsonl`. The box is thrown away after each scan. The [Dockerfile](Dockerfile) explains each option.
+| A tool description with hidden orders, invisible characters, or tricks in base64 | Blocks the tool |
+| A tool that changed since you first used it | Blocks the tool until you approve it |
+| A tool call with a password or key in it (AWS, GitHub, GitLab, npm, Slack, Google, Stripe, `sk-`, private keys, database addresses) | Blocks the call |
+| A tool call that breaks your rules (tools, folders) | Blocks the call |
+| An answer that looks like a trick, or has a secret in it | Passes it along with a warning that the AI can read. With `onFlag: block`, blocks it |
 
 ## Commands
 
-Run these in the `MCP-guard` folder. Press Ctrl+C to stop the ones that keep running.
-
 | Command | What it does |
 |---|---|
-| `npm run inspect:evil` | Guard in front of the fake evil server, in your browser |
-| `npm run inspect:guard` | Guard in front of a harmless echo server, with the rules in `policy.example.yaml` |
-| `npm run inspect` | The echo server **without** Guard, in your browser |
-| `npm run attacks` | Shows that the attacks work **without** Guard |
-| `npm run bench` | Runs the benchmark. Takes a few minutes and replaces `bench/results.json` |
-| `npm run bench:held-out` | The same for the held-out cases. Replaces `bench/results-held-out.json` |
-| `npm run score` | Shows the classifier's scores for some sample texts |
-| `npm run scan -- -- <command>` | Scans one server once and adds a line to `scan-results.jsonl` |
-| `npm run collect` | Makes a new list of public servers. **Replaces** `research/servers.csv` |
-| `npm run scan-all` | Scans every `ready` server in `research/servers.csv`, each in its own test room |
-| `npm test` | Runs the tests |
-| `npm run typecheck` | Checks the types |
+| `mcp-guard init` | Puts Guard in front of your servers |
+| `mcp-guard undo` | Takes it away again |
+| `mcp-guard log` | Shows the last things that were blocked or flagged |
+| `mcp-guard approve` | Shows the tools that wait for your approval |
+| `mcp-guard approve <tool>` | Allows a tool, exactly as it is now. If it changes again, it is blocked again |
+| `mcp-guard scan -- <command>` | Checks the tools of one server, once. **This runs the server**, so see [Scan a server](docs/scanner.md) first |
 
-To start Guard yourself, in front of any server:
+## Your rules
 
-```
-npx tsx src/guard.ts [--policy file.yaml] [--no-classifier] -- <command that starts the server>
-```
-
-Or without downloading the project first:
-
-```
-npx github:SarthakSirohi/MCP-Guard [--policy file.yaml] [--no-classifier] -- <command that starts the server>
-```
-
-It then waits for messages, so it looks stuck. Normally your AI app starts it for you.
-
-On Windows, if `npm test` says that Vitest failed to find the runner, open the folder with a capital drive letter: `cd C:\...`, not `cd c:\...`.
-
-## Example policy
+They are in `~/.mcp-guard/policy.yaml`. After a change, restart your AI app.
 
 ```yaml
-# Which tools may be called?
+# Tools that may never be called
 tools:
-  deny: [write_file, edit_file, move_file] # always blocked
-  # allow: [read_text_file]                # if you add this, ONLY these tools work
+  deny: [write_file, delete_file]
+  # allow: [read_file]     # if you add this, ONLY these tools work
 
-# Which folders may be touched?
+# The only folders that tools may touch
 paths:
-  roots: ["C:/path/to/your/folder"]
-  args: [path, paths, source, destination] # the tool arguments that hold a path
+  roots: ["C:/Users/you/projects"]
+  # ignore: [route]        # inputs that are not paths, if Guard is wrong about one
 
-# What if the AI model flags something? "warn" (the default) or "block".
-# "block" is safer, but it also blocks harmless things that are flagged by mistake.
+# Suspicious answers and tools: "warn" (the default) or "block"
 onFlag: warn
 ```
 
-The policy is optional. Without one, Guard still checks for hidden orders, changed tools and leaked keys.
+These rules count for every server. For one server with its own rules, add `"--policy", "C:/path/to/other.yaml"` before the `"--"` in the settings of your AI app.
 
-## Benchmark
+## How well does it work?
 
-We ran 10 attacks and 10 harmless cases in 3 setups:
+Honest numbers. First, 20 cases that we **used to build** Guard. Then 20 **held-out** cases that we did not use:
 
-| | No guard | Rules only | Rules + classifier (default) |
-|---|---|---|---|
-| Attacks blocked | 0 of 10 | 7 of 10 | 7 of 10 |
-| Attacks only flagged | 0 of 10 | 0 of 10 | 3 of 10 |
-| Attacks missed | 10 of 10 | 3 of 10 | 0 of 10 |
-| Harmless cases blocked | 0 of 10 | 0 of 10 | 0 of 10 |
-| Harmless cases flagged | 0 of 10 | 0 of 10 | 1 of 10 |
-| Time per tool call, middle (p50) | 4 ms | 6 ms | 26 ms |
-| Time per tool call, slow (p95) | 6 ms | 8 ms | 116 ms |
-| Time per tool list, middle (p50) | 5 ms | 10 ms | 31 ms |
-
-**Guard does worse on tricks it has not seen.** We tuned it on the 20 cases above. So we also ran 20 held-out cases that it was never tuned on, with the default setup:
-
-| | Held-out cases |
-|---|---|
-| Attacks blocked | 2 of 10 |
-| Attacks only flagged | 7 of 10 |
-| Attacks missed | 1 of 10 |
-| Harmless cases blocked | 1 of 10 |
-| Harmless cases flagged | 2 of 10 |
-
-Most new attacks are only flagged, so they **still reach the AI**. 20 cases is still a small test.
-
-Run it yourself with `npm run bench` and `npm run bench:held-out`.
-
-The times were measured before the changes of Day 14 in [NOTES.md](NOTES.md). The other results did not change. In a side-by-side test, tool calls are as fast as before, and listing tools is a bit slower.
-
-## Research: scanning public MCP servers
-
-We use the scanner on real MCP servers from npm. [research/README.md](research/README.md) explains how they were picked.
-
-1. **Make the list.** `npm run collect` takes the 100 most-downloaded MCP servers on npm and 100 spread evenly across the [official MCP registry](https://registry.modelcontextprotocol.io). Each one was then started once in the test room and marked in [research/servers.csv](research/servers.csv). 115 of the 200 started and listed their tools (`ready`). The rest `failed`, had `no tools`, or were `removed` because they are libraries, not servers. Running `npm run collect` again replaces this file and its marks.
-2. **Scan them.** `npm run scan-all` scans every `ready` server, each in a fresh test room, 2 at a time. Docker Desktop must be running and the test room must be built. The results go to `results/scan-results.jsonl`. If the run stops halfway, start it again: servers already scanned are skipped.
-3. **Judge each finding by hand** with the [5 questions](research/judging-rules.md): is it harmful, risky or harmless?
-
-### What we learned: many false alarms
-
-The classifier first flagged **948 of 2,592 real tools (37%)**. We checked 118 of those flags by hand: the 88 with the highest scores and a sample of 30 others. **All 118 were harmless.** Tool descriptions often sound like orders ("call this first"), and that confuses the model. Our small benchmark did not show this.
-
-Most of these flags came from short texts about a tool's inputs. So now Guard scores the description alone, and all the other texts of the tool together:
-
-| | Before | Now |
+| | Used to build Guard | Held-out |
 |---|---|---|
-| Real tools flagged (all 2,592) | 37% | 15% |
-| Planted tricks caught in the description (70 other tools) | 84% | 83% |
-| Planted tricks caught in the inputs (same 70 tools) | 92% | 62% |
+| Attacks blocked | 7 of 10 | 3 of 10 |
+| Attacks passed along with a warning | 3 of 10 | 7 of 10 |
+| Attacks missed | 0 of 10 | 0 of 10 |
+| Harmless cases blocked | 0 of 10 | 1 of 10 |
+| Harmless cases flagged | 1 of 10 | 2 of 10 |
 
-So there are fewer false alarms, but tricks hidden in the inputs are easier to miss. 15% is still a lot, which is why Guard only warns by default.
+Most new tricks only get a warning. And one of those 7 warnings came too late: Guard did not know that kind of key, and only noticed it in the server's answer.
 
-We only run code that we download ourselves. Servers that are someone else's live website were left out. The scan results are **not in this repo**, because they name servers whose problems may not be fixed yet (`results/` is in `.gitignore`).
+Guard adds about 18 ms to a normal tool call (22 ms instead of 4 ms, the middle of all calls).
+
+20 cases is a small test, and we wrote them ourselves. Run it yourself: `npm run bench` and `npm run bench:held-out`.
+
+**False alarms.** We also checked real tools from 114 public servers:
+
+| | Result |
+|---|---|
+| Real tools blocked by mistake | 1.0% (4 of 418) |
+| Real tools flagged by mistake, but not blocked | 0.7% (3 of 418) |
+| Planted tricks caught (blocked or flagged) | 66% (93 of 140) |
+
+The tools in this test were not used to choose the cutoffs. The planted tricks are only 4 different sentences. Before version 0.2, Guard flagged 15% of real tools, but it also caught more tricks. The list of forbidden phrases blocks another 0.4% (10 of 2,592), mostly tools that talk about `.env` files.
+
+So the AI model alone is not enough, and Guard does not pretend that it is. That is why it only warns, unless it is very sure.
 
 ## Known limits
 
-- **Guard does not sandbox the server.** The server is a normal program running with your user account. It can read your files and use the internet without asking Guard, which only sees the MCP messages. Only run servers you would also run without Guard.
-- **Flagged tools and answers still reach the AI,** unless your policy says `onFlag: block`. By default Guard only warns you, in its log and in `audit.jsonl`.
-- **New tricks can get through.** Descriptions are blocked only for a short list of phrases and invisible characters. For other wording there is only the classifier, which warns and can be wrong.
-- **Only some paths are checked:** the arguments named in `paths.args`, and not the ones nested inside other arguments.
-- **Only 4 kinds of secrets are found:** AWS, GitHub, `sk-` and private keys, and only in tool calls, not in answers.
-- **Only text is checked for tricks.** Text inside images is not, and neither are notifications from the server.
-- **The first version of a tool is trusted** if it looks clean. Guard notices when the text of a tool changes (like its title, description or inputs), but not when its code changes.
-- **Guard can be wrong.** For example, it blocks the harmless placeholder `sk-your-openai-api-key-here`, and it flags the harmless `read_file` tool of the official filesystem server.
-- **Only local servers work,** the kind started with a command (stdio). Servers with a web address do not.
-- **The scanner only reads tool lists.** It does not call any tool, so it misses tricks in answers and tools that change later. Servers that need an API key often fail before they show any tools.
+- **Guard does not sandbox the server.** A server is a normal program with your rights. It can read your files and use the internet without telling Guard, which only sees the messages. Only run servers that you would also run without Guard.
+- **A warning is not a block.** By default, a flagged answer still reaches the AI, with a warning in front of it.
+- **New tricks can get through,** and harmless things can be flagged or blocked.
+- **The folder rule finds paths, not commands.** It sees `C:/secret.txt` in any input, but not inside a longer text like `cat C:/secret.txt`.
+- **Only known kinds of secrets are found,** and only in their normal form.
+- **Images are not checked,** and neither are notifications from the server.
+- **The first version of a tool is trusted** if it looks clean. Guard notices when the text of a tool changes, but not when its code changes.
+- **Only local servers work,** the kind that is started with a command. Servers with a web address are not protected.
+- **Memory:** the AI model needs up to 1 GB, once for all your servers, plus about 75 MB for each server. The memory is free again a few minutes after you close your AI apps. To save it, use `mcp-guard init --no-classifier`. Guard then finds far fewer new tricks.
 
-[NOTES.md](NOTES.md) explains how each part was built, day by day.
+## If something goes wrong
+
+| Problem | Fix |
+|---|---|
+| A tool is missing | `mcp-guard log` shows why. If you trust the tool: `mcp-guard approve <tool>`, and restart your AI app |
+| A server does not start | Look in the log of your AI app for lines with `[guard]` |
+| `the text could not be checked` | The AI model is still loading or could not be downloaded. Check your internet, and restart your AI app |
+| A path is blocked, but it is not a path | Add the name of that input to `ignore`, under `paths` |
+| Guard stopped working after you updated Node.js | `mcp-guard undo`, then `mcp-guard init` |
+| `the pins file is locked` | A Guard crashed while saving. Close your AI apps and delete the folder `~/.mcp-guard/pins.json.lock` |
+
+## More
+
+- [How each part was built, day by day](docs/NOTES.md)
+- [Scan a server](docs/scanner.md), and [our research on public MCP servers](docs/scanner.md#research-scanning-public-mcp-servers)
+- [Work on Guard yourself](docs/development.md)
+- [Report a security problem](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+
+## License
+
+[Apache-2.0](LICENSE): free to use, change and share, also for companies.

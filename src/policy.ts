@@ -4,12 +4,14 @@
 //   checkTool   may this tool be used?
 //   checkPath   is this path inside an allowed folder?
 //   checkCall   checks one whole tool call, using the two above
+//   checkResource  checks a request to read a resource, which can be a file
 //
 // The check functions return the reason for blocking,
 // or undefined if everything is fine.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
 
@@ -26,7 +28,10 @@ export const policySchema = z.strictObject({
   paths: z
     .strictObject({
       roots: z.array(z.string()).min(1),
+      // Inputs that ALWAYS hold a path. Guard also finds other paths by itself.
       args: z.array(z.string()).min(1).default(["path", "paths", "source", "destination"]),
+      // Inputs that never hold a path, for when Guard is wrong about one.
+      ignore: z.array(z.string()).optional(),
     })
     .optional(),
   // What to do when the AI model flags something: only warn (the default), or block it?
@@ -75,13 +80,16 @@ function realLocation(fullPath: string): string {
 export function checkPath(input: string, roots: string[]): string | undefined {
   // Some servers turn "~" into the home folder. Node does not, so we
   // would check the wrong place. Block it to be safe.
-  if (input.startsWith("~")) {
-    return `path "${input}" starts with "~", use a full path instead`;
+  // The same for a variable, like "$HOME/a.txt" or "%APPDATA%\\a.txt".
+  if (input.startsWith("~") || VARIABLE.test(input)) {
+    return `path "${input}" starts with "~" or a variable, use a full path instead`;
   }
 
   let realPath: string;
   try {
-    realPath = realLocation(path.resolve(input));
+    // "file:///C:/a.txt" is a path too, written as a web address.
+    const file = /^file:/i.test(input) ? fileURLToPath(input) : input;
+    realPath = realLocation(path.resolve(file));
   } catch {
     return `path "${input}" could not be checked`; // not sure = block
   }
@@ -92,14 +100,54 @@ export function checkPath(input: string, roots: string[]): string | undefined {
     //   "../demo-evil"  has to leave the root
     //   "D:\\secret"    is absolute: another drive on Windows
     const walk = path.relative(root, realPath);
-    if (!walk.startsWith("..") && !path.isAbsolute(walk)) {
+    const leaves = walk === ".." || walk.startsWith(".." + path.sep);
+    if (!leaves && !path.isAbsolute(walk)) {
       return undefined;
     }
   }
-  return `path "${input}" is outside the allowed folders`;
+  const hint = path.isAbsolute(input) ? "" : " (use a full path)";
+  return `path "${input}" is outside the allowed folders${hint}`;
 }
 
-// Step 5: Check one whole tool call: first the tool, then its paths.
+// Step 5: Find the paths in a tool call. Every server picks its own names for
+// its inputs, so a fixed list of names is not enough: of 763 real tools with a
+// path input, "path", "paths", "source" and "destination" cover only 228.
+const VARIABLE = /^(\$[A-Za-z_]\w*|\$\{\w+\}|%\w+%)([\\/]|$)/;
+
+// a) The value looks like a path, whatever its name is.
+export function looksLikePath(text: string): boolean {
+  if (text.length > 4096 || /[\r\n]/.test(text)) return false; // a whole text, not a path
+  if (/^\/\/\s/.test(text)) return false; // "// a comment"
+  return (
+    /^([\\/]|\.{1,2}([\\/]|$)|[A-Za-z]:[\\/]|file:)/i.test(text) || // /a  ./a  ../a  C:\a  file:...
+    /^~([\w.-]*[\\/]|$)/.test(text) || // ~/a  ~bob/a
+    /(^|[\\/])\.\.([\\/]|$)/.test(text) || // a/../b
+    VARIABLE.test(text)
+  );
+}
+
+// b) The name says so: file_path, projectPath, output-dir, cwd, ...
+function isPathName(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+  if (/^(file|dir|folder|path)$/.test(words.at(-2) ?? "") && words.at(-1) === "name") return true; // file_name
+  return /^(path|file|dir|directory|folder|filepath|filename|cwd|root)s?$|^directories$/.test(words.at(-1)!);
+}
+
+function isWebAddress(text: string): boolean {
+  return /^https?:\/\//i.test(text) && !/(^|[\\/])\.\.([\\/]|$)/.test(text);
+}
+
+function findPaths(value: unknown, name: string, ignore: string[]): string[] {
+  if (ignore.includes(name)) return [];
+  if (Array.isArray(value)) return value.flatMap((inner) => findPaths(inner, name, ignore));
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).flatMap(([key, inner]) => findPaths(inner, key, ignore));
+  }
+  if (typeof value !== "string" || value === "") return [];
+  return looksLikePath(value) || (isPathName(name) && !isWebAddress(value)) ? [value] : [];
+}
+
+// Step 6: Check one whole tool call: first the tool, then its paths.
 // "params" looks like { name: "read_file", arguments: { path: "a.txt" } }
 const callSchema = z.object({
   name: z.string(),
@@ -135,5 +183,20 @@ export function checkCall(params: unknown, policy: Policy): string | undefined {
       if (pathProblem) return pathProblem;
     }
   }
+
+  // All the other inputs, however deep they are.
+  for (const onePath of findPaths(call.data.arguments, "", policy.paths.ignore ?? [])) {
+    const pathProblem = checkPath(onePath, policy.paths.roots);
+    if (pathProblem) return pathProblem;
+  }
   return undefined;
+}
+
+// Step 7: A resource is another way to get a file: "file:///C:/a.txt".
+// Other addresses, like "notes://today", are not files on the disk.
+export function checkResource(params: unknown, policy: Policy): string | undefined {
+  if (!policy.paths) return undefined;
+  const { uri } = (params ?? {}) as { uri?: unknown };
+  if (typeof uri !== "string") return "the resource address is not valid";
+  return looksLikePath(uri) ? checkPath(uri, policy.paths.roots) : undefined;
 }

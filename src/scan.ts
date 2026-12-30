@@ -5,7 +5,7 @@
 // checks each tool with our detectors, writes a report, and quits.
 //
 // How to start it:
-//   npm run scan -- [--no-classifier] -- <command> <args...>
+//   mcp-guard scan [--no-classifier] -- <command> <args...>
 //
 // Try it:   npm run scan -- -- npx tsx examples/evil-server.ts
 //
@@ -18,6 +18,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { checkDescription } from "./detectors/description.js";
 import { findSecret, redact } from "./detectors/secrets.js";
 import { inspectToolText } from "./inspect.js";
+import { VERSION } from "./version.js";
 
 // Where the report goes. The test room (Dockerfile) changes this to its
 // shared folder. On your computer it stays in this folder.
@@ -39,7 +40,7 @@ const allArgs = process.argv.slice(2);
 const dashIndex = allArgs.indexOf("--");
 
 if (dashIndex === -1 || dashIndex === allArgs.length - 1) {
-  console.error("Usage: npm run scan -- [--no-classifier] -- <command> <args...>");
+  console.error("Usage: mcp-guard scan [--no-classifier] -- <command> <args...>");
   process.exit(1);
 }
 
@@ -70,7 +71,7 @@ const timer = setTimeout(() => {
 // The SDK passes only a few safe environment variables to the server
 // (like PATH), so your own keys in your environment stay hidden.
 const transport = new StdioClientTransport({ command, args: commandArgs });
-const client = new Client({ name: "mcp-guard-scanner", version: "1.0.0" });
+const client = new Client({ name: "mcp-guard-scanner", version: VERSION });
 
 let tools: any[] = [];
 try {
@@ -118,7 +119,7 @@ for (const tool of tools) {
   if (useClassifier) {
     const classifierProblem = await inspectToolText(tool);
     if (classifierProblem) {
-      findings.push({ tool: name, detector: "classifier", reason: classifierProblem });
+      findings.push({ tool: name, detector: "classifier", reason: classifierProblem.reason });
     }
   }
 }

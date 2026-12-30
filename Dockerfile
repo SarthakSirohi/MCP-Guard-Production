@@ -27,19 +27,23 @@ WORKDIR /app
 
 # First only the package files, then install. Docker remembers this
 # step, so changing your code later doesn't reinstall everything.
+# (--ignore-scripts: there is no code to build yet. We do that below.)
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 
 # Now the rest of the code (.dockerignore says what to leave out)
 COPY . .
+RUN npm run build
 
 # The report goes into the shared folder
 ENV RESULTS_FILE=/app/results/scan-results.jsonl
+# The model goes into the box, where the user "node" can read it too
+ENV MCP_GUARD_MODEL_DIR=/app/models
 RUN mkdir -p results
 
 # Download the AI model NOW, once, by scanning our own evil server.
 # Without this, every scan would download 300 MB again.
-RUN node_modules/.bin/tsx src/scan.ts -- node_modules/.bin/tsx examples/evil-server.ts \
+RUN node dist/cli.js scan -- node_modules/.bin/tsx examples/evil-server.ts \
  && rm results/scan-results.jsonl
 
 # Don't run as the admin (root). The servers we scan run as the
@@ -47,5 +51,5 @@ RUN node_modules/.bin/tsx src/scan.ts -- node_modules/.bin/tsx examples/evil-ser
 RUN chown -R node:node /app/results
 USER node
 
-# "docker run mcp-guard-sandbox -- <server>" runs: tsx src/scan.ts -- <server>
-ENTRYPOINT ["node_modules/.bin/tsx", "src/scan.ts"]
+# "docker run mcp-guard-sandbox -- <server>" runs: mcp-guard scan -- <server>
+ENTRYPOINT ["node", "dist/cli.js", "scan"]

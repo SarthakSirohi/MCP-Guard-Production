@@ -1,0 +1,67 @@
+// Tests for "mcp-guard init" and "mcp-guard undo".
+//
+// Run with:   npm test
+
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { CLI, makeFolder, removeFolder } from "./helper.js";
+
+let home: string;
+let file: string;
+beforeEach(() => {
+  home = makeFolder();
+  file = path.join(home, "settings.json");
+});
+afterEach(() => removeFolder(home));
+
+const run = (...args: string[]) =>
+  spawnSync(process.execPath, [CLI, ...args, "--file", file], {
+    env: { ...process.env, MCP_GUARD_HOME: path.join(home, "guard") },
+    encoding: "utf8",
+  });
+
+const settings = {
+  theme: "dark",
+  mcpServers: {
+    files: { type: "stdio", command: "npx", args: ["-y", "some-server", "--", "x"], env: { KEY: "abc" } },
+    web: { type: "http", url: "https://example.com/mcp" },
+  },
+  projects: { "C:/work": { mcpServers: { db: { command: "node" } } }, "C:/empty": {} },
+};
+
+it("puts Guard in front of every local server, and undo puts it back", () => {
+  const before = JSON.stringify(settings, null, 4) + "\n";
+  fs.writeFileSync(file, before);
+  expect(run("init", "--yes", "--no-classifier").status).toBe(0);
+
+  const after = JSON.parse(fs.readFileSync(file, "utf8"));
+  expect(after.mcpServers.files).toEqual({
+    ...settings.mcpServers.files,
+    command: process.execPath,
+    args: [CLI, "--no-classifier", "--added-by-init", "--", "npx", "-y", "some-server", "--", "x"],
+  });
+  expect(after.mcpServers.web).toEqual(settings.mcpServers.web); // Guard can't protect this one
+  expect(after.projects["C:/work"].mcpServers.db.args.slice(-2)).toEqual(["--", "node"]);
+  expect(fs.existsSync(path.join(home, "guard", "policy.yaml"))).toBe(true);
+  const [backup] = fs.readdirSync(path.join(home, "guard", "backups"));
+  expect(fs.readFileSync(path.join(home, "guard", "backups", backup), "utf8")).toBe(before);
+
+  expect(run("init", "--yes", "--no-classifier").stdout).toContain("nothing to change"); // not twice
+
+  expect(run("undo", "--yes").status).toBe(0);
+  const back = JSON.parse(fs.readFileSync(file, "utf8"));
+  expect(back.mcpServers).toEqual(settings.mcpServers);
+  expect(back.projects["C:/work"].mcpServers.db).toEqual({ command: "node", args: [] });
+});
+
+it("changes nothing without a yes, or if the file is broken", () => {
+  fs.writeFileSync(file, JSON.stringify(settings));
+  expect(run("init").stdout).toContain("Nothing was changed");
+  expect(fs.readFileSync(file, "utf8")).toBe(JSON.stringify(settings));
+
+  fs.writeFileSync(file, "{ oops");
+  expect(run("init", "--yes").stdout).toContain("skipped");
+  expect(fs.readFileSync(file, "utf8")).toBe("{ oops");
+});

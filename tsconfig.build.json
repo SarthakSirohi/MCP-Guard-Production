@@ -1,0 +1,6 @@
+{
+  // Makes the JavaScript in dist/ that users install: npm run build
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src"]
+}

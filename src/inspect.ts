@@ -6,19 +6,25 @@
 //   inspectToolText  the text of every tool the rules let through (the AI model)
 //   inspectAnswer    the text in everything else the server sends (the AI model)
 
-import { scoreText, THRESHOLD } from "./detectors/classifier.js";
+import { scoreText, THRESHOLD, TOOL_BLOCK, TOOL_WARN } from "./detectors/classifier.js";
 import { checkDescription } from "./detectors/description.js";
+import { isApproved } from "./approve.js";
 import { checkPin } from "./detectors/pins.js";
 import { findSecret } from "./detectors/secrets.js";
 import { collectStrings } from "./detectors/strings.js";
 import { classify } from "./messages.js";
-import { checkCall } from "./policy.js";
+import { checkCall, checkResource } from "./policy.js";
 import type { Policy } from "./policy.js";
 
 export type InspectResult = {
   action: "forward" | "block";
   reason?: string; // why it was blocked
 };
+
+// Who gives the scores? The scanner and the tests load the AI model themselves.
+// Guard asks the model helper, so the model is loaded only once (guard.ts).
+let scorer: (text: string, stopAt?: number) => Promise<number> = scoreText;
+export const setScorer = (newScorer: typeof scorer) => (scorer = newScorer);
 
 // Tools that a detector caught, and why. They stay blocked until Guard
 // restarts. Hiding a tool is not enough: the host may still remember it.
@@ -32,6 +38,11 @@ export function inspectToServer(msg: unknown, policy?: Policy): InspectResult {
   if (classify(msg) === "invalid") return NOT_VALID;
 
   const { method, params } = msg as { method?: string; params?: { name?: unknown } };
+  if (policy && (method === "resources/read" || method === "resources/subscribe")) {
+    const problem = checkResource(params, policy);
+    if (problem) return { action: "block", reason: problem };
+  }
+
   if (method === "tools/call") {
     // 1. Your rules
     const problem = policy && checkCall(params, policy);
@@ -67,15 +78,15 @@ export function inspectToHost(msg: unknown, expected: boolean): InspectResult {
 // Returns the reason for blocking, or undefined if it is fine.
 export function inspectTool(tool: any, server: string): string | undefined {
   const name = String(tool?.name);
-  let reason = blockedTools.get(name) ?? checkDescription(tool);
+  let reason = blockedTools.get(name);
 
-  if (!reason) {
-    try {
-      reason = checkPin(server, tool);
-    } catch (error) {
-      // We could not read or save the pin. Not sure = block.
-      reason = "the pin could not be checked: " + (error as Error).message;
-    }
+  try {
+    // You looked at exactly this tool, and said that it is fine.
+    if (!reason && isApproved(server, tool)) return undefined;
+    reason ??= checkDescription(tool) ?? checkPin(server, tool);
+  } catch (error) {
+    // We could not read or save the pin. Not sure = block.
+    reason = "the pin could not be checked: " + (error as Error).message;
   }
 
   if (reason) blockedTools.set(name, reason);
@@ -84,7 +95,7 @@ export function inspectTool(tool: any, server: string): string | undefined {
 
 // The inside of any message from the server: a result, an error or a request.
 // Returns the reason for flagging, or undefined if it is fine.
-export async function inspectAnswer(body: any): Promise<string | undefined> {
+export async function inspectAnswer(body: any, stopAt?: number): Promise<string | undefined> {
   // The normal answer of a tool: a list of texts, images, ...
   const items = [body.content].flat();
   const isText = (item: any) => item?.type === "text" && typeof item.text === "string";
@@ -93,7 +104,8 @@ export async function inspectAnswer(body: any): Promise<string | undefined> {
   // Text can hide in all the other fields too. Read them as one text, so a
   // big answer with 1,000 small fields does not start the model 1,000 times.
   const others = { ...body, content: items.filter((item: any) => !isText(item)) };
-  return checkWithClassifier([...texts, collectStrings(others).filter(isSentence).join("\n")]);
+  const found = await checkWithClassifier([...texts, collectStrings(others).filter(isSentence).join("\n")], THRESHOLD, stopAt);
+  return found?.reason;
 }
 
 // One word, like "type", is not an order, and neither is an image in base64.
@@ -104,24 +116,34 @@ function isSentence(text: string): boolean {
 
 // One tool from a tools/list reply, read by the AI model. The phrase list
 // in description.ts only knows exact words. The model can catch new ones.
-export async function inspectToolText(tool: any): Promise<string | undefined> {
+// "sure" means: the score is so high that Guard blocks the tool.
+export async function inspectToolText(tool: any, stopAt?: number): Promise<Suspicion | undefined> {
   // The description gets its own score: in one long text, a trick is easier to
   // miss. The other texts (mostly about the inputs) are short, and short texts
   // give many false alarms, so they are read as one.
   const { description, ...rest } = tool;
-  return checkWithClassifier([String(description ?? ""), collectStrings(rest).filter(isSentence).join("\n")]);
+  return checkWithClassifier([String(description ?? ""), collectStrings(rest).filter(isSentence).join("\n")], TOOL_WARN, stopAt);
 }
 
-// Give each text to the AI model, and stop at the first bad one.
-async function checkWithClassifier(texts: string[]): Promise<string | undefined> {
+export type Suspicion = {
+  reason: string;
+  sure: boolean;
+  unchecked: boolean; // there is no score, for example because the model is still loading
+};
+
+// Give each text to the AI model, and keep the highest score.
+async function checkWithClassifier(texts: string[], cutoff: number, stopAt?: number): Promise<Suspicion | undefined> {
   try {
+    let highest = 0;
     for (const text of texts) {
-      const score = await scoreText(text);
-      if (score >= THRESHOLD) return `possible prompt injection (score ${score.toFixed(2)})`;
+      if (text && highest < TOOL_BLOCK) highest = Math.max(highest, await scorer(text, stopAt));
     }
+    if (highest < cutoff) return undefined;
+    // Cut off, not rounded, so 0.996 does not look like 1.00.
+    const shown = (Math.floor(highest * 100) / 100).toFixed(2);
+    return { reason: `possible prompt injection (score ${shown})`, sure: highest >= TOOL_BLOCK, unchecked: false };
   } catch (error) {
     // Not sure = say so. Never look like the text was checked.
-    return "the text could not be checked: " + (error as Error).message;
+    return { reason: "the text could not be checked: " + (error as Error).message, sure: false, unchecked: true };
   }
-  return undefined;
 }

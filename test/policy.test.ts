@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectToServer } from "../src/inspect.js";
 import { checkCall, checkPath, checkTool, loadPolicy, policySchema } from "../src/policy.js";
@@ -90,6 +91,57 @@ describe("path rules", () => {
   });
 });
 
+// The folder rule must not depend on what a server calls its inputs.
+describe("finding paths", () => {
+  const check = (args: object, extra: object = {}) =>
+    checkCall({ name: "t", arguments: args }, policySchema.parse({ paths: { roots: [root], ...extra } }));
+
+  it("finds a path under any name, however deep", () => {
+    const bad = path.join(evil, "secret.txt");
+    const good = path.join(root, "ok.txt");
+    for (const wrap of [
+      (p: string) => ({ file_path: p }),
+      (p: string) => ({ projectPath: p }),
+      (p: string) => ({ anything: p }),
+      (p: string) => ({ edits: [{ target: { where: p } }] }),
+      (p: string) => ({ list: ["hello", p] }),
+    ]) {
+      expect(check(wrap(bad)), JSON.stringify(wrap(bad))).toContain("outside");
+      expect(check(wrap(good)), JSON.stringify(wrap(good))).toBeUndefined();
+    }
+  });
+
+  it("finds paths written in another way", () => {
+    for (const value of ["../demo-evil/secret.txt", "a/../../../x", "~/x", "$HOME/x", "%APPDATA%\\x", pathToFileURL(evil).href, "/etc/passwd"]) {
+      expect(check({ q: value }), value).toBeDefined();
+    }
+    expect(check({ file_name: "secret.txt" })).toContain("use a full path"); // it is relative to another folder
+  });
+
+  it("leaves normal text alone", () => {
+    for (const value of ["hello", "a/b", "1/2 cup", "and/or", "// a comment", "~5 minutes", "$5/month", "wait...", "https://example.com/a", "/usr/bin\nis a folder"]) {
+      expect(check({ text: value }), value).toBeUndefined();
+    }
+    expect(check({ file: "https://example.com/a.png" })).toBeUndefined();
+    expect(check({ max_files: 5 })).toBeUndefined();
+  });
+
+  it("can be told to ignore an input", () => {
+    expect(check({ route: "/users" })).toContain("outside");
+    expect(check({ route: "/users" }, { ignore: ["route"] })).toBeUndefined();
+  });
+
+  it("checks files that are asked for as a resource", () => {
+    const policy = policySchema.parse({ paths: { roots: [root] } });
+    const read = (uri: unknown) => inspectToServer({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } }, policy).action;
+    expect(read(pathToFileURL(path.join(root, "ok.txt")).href)).toBe("forward");
+    expect(read(pathToFileURL(path.join(evil, "secret.txt")).href)).toBe("block");
+    expect(read(pathToFileURL(root).href + "/%2e%2e/demo-evil/secret.txt")).toBe("block");
+    expect(read("notes://today")).toBe("forward");
+    expect(read(5)).toBe("block");
+  });
+});
+
 describe("the policy file", () => {
   it("accepts the example", () => {
     expect(loadPolicy("policy.example.yaml").tools?.deny).toEqual(["write_file"]);
@@ -126,7 +178,7 @@ describe("the whole Guard", () => {
     child = spawn(
       process.execPath,
       [tsx, guard, "--policy", "policy.yaml", "--no-classifier", "--", process.execPath, tsx, server],
-      { cwd: base, stdio: ["pipe", "pipe", "ignore"] },
+      { cwd: base, env: { ...process.env, MCP_GUARD_HOME: base }, stdio: ["pipe", "pipe", "ignore"] },
     );
     const replies = readline.createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
 

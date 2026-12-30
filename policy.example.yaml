@@ -11,13 +11,16 @@ tools:
 
 # Which folders may be touched?
 #   - roots: the allowed folders. "." is the folder Guard was started from.
-#   - args:  the names of the tool arguments that hold a path.
-#            Guard only checks arguments named here!
+#   - args:   the names of inputs that always hold a path. Guard also finds
+#             other paths by itself, under any name and however deep they are.
+#   - ignore: inputs that never hold a path, for when Guard is wrong about one.
 paths:
   roots: ["."]
   args: [path, paths, source, destination]
+  # ignore: [route]
 
 # What if the AI model flags something?
-#   warn:  only write a warning (the default)
+#   warn:  pass it along, with a warning for you and for the AI (the default)
 #   block: do not pass it along. Safer, but it is sometimes wrong.
+# A tool that the AI model is very sure about is blocked in both cases.
 onFlag: warn

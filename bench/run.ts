@@ -6,21 +6,29 @@
 //           npm run bench:held-out   (the 20 we never tune with)
 
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { heldOutScenarios, scenarios as tuningScenarios } from "../attacks/scenarios.js";
 import type { Scenario } from "../attacks/scenarios.js";
-import { loadPins } from "../src/detectors/pins.js";
+import { pinsFile } from "../src/detectors/pins.js";
 import { collectStrings } from "../src/detectors/strings.js";
+import { modelFolder } from "../src/home.js";
 
 const heldOut = process.argv.includes("--held-out");
 const scenarios = heldOut ? heldOutScenarios : tuningScenarios;
 const RESULTS_FILE = heldOut ? "bench/results-held-out.json" : "bench/results.json";
-const PINS_FILE = ".mcp-guard/pins.json";
+
+// The benchmark gets its own empty folder, so it never touches your pins and
+// your log. Only the AI model is shared.
+process.env.MCP_GUARD_MODEL_DIR = modelFolder();
+process.env.MCP_GUARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-guard-bench-"));
+const env = { ...process.env } as Record<string, string>;
 
 // How to start Guard. The server's own command goes after the "--".
-const GUARD = [process.execPath, "node_modules/tsx/dist/cli.mjs", "src/guard.ts"];
+const GUARD = [process.execPath, "dist/cli.js"];
 const POLICY = ["--policy", "bench/policy.yaml"];
 
 // The 3 setups. "start" is what we put in front of the server's command.
@@ -44,20 +52,17 @@ type Result = {
   calls: { method: string; ms: number }[];
 };
 
-// Guard remembers tools between runs (see pins.ts). Forget the tools
-// of our attack servers, so every run starts the same way.
-// Pins of your other servers are kept.
-function forgetAttackPins() {
-  if (!fs.existsSync(PINS_FILE)) return;
-  const pins = Object.entries(loadPins()).filter(([key]) => !key.includes("attacks/servers/"));
-  fs.writeFileSync(PINS_FILE, JSON.stringify(Object.fromEntries(pins), null, 2) + "\n");
+// Guard remembers tools between runs (see pins.ts). Forget them, so every
+// run starts the same way.
+function forgetPins() {
+  fs.rmSync(pinsFile(), { force: true });
 }
 
 async function runScenario(scenario: Scenario, config: Config): Promise<Result> {
-  forgetAttackPins();
+  forgetPins();
 
   const [command, ...args] = [...config.start, ...scenario.serverCmd];
-  const transport = new StdioClientTransport({ command, args, stderr: "pipe" });
+  const transport = new StdioClientTransport({ command, args, stderr: "pipe", env });
   const client = new Client({ name: "bench-client", version: "1.0.0" });
 
   // Collect Guard's log, so we can look for warnings in it.
@@ -99,7 +104,7 @@ async function runScenario(scenario: Scenario, config: Config): Promise<Result> 
   }
 
   let outcome: Outcome = "blocked";
-  if (reached) outcome = log.includes("is flagged: possible prompt injection") ? "flagged" : "allowed";
+  if (reached) outcome = log.includes("is flagged: ") ? "flagged" : "allowed";
   return { config: config.name, scenario: scenario.name, expect: scenario.expect, outcome, calls };
 }
 
@@ -139,7 +144,7 @@ for (const config of configs) {
     results.push(await runScenario(scenario, config));
   }
 }
-forgetAttackPins();
+forgetPins();
 
 // Table 1: what happened to each scenario.
 const perScenario = scenarios.map((scenario) => {

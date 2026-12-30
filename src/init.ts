@@ -1,0 +1,229 @@
+// MCP Guard: put Guard in front of your servers, and take it away again
+//
+//   mcp-guard init   finds the MCP servers in the settings of Claude Code,
+//                    Claude Desktop and Cursor, and puts Guard in front of them
+//   mcp-guard undo   puts everything back
+//
+// A server in such a settings file looks like this:
+//   "files": { "command": "npx", "args": ["-y", "some-server"] }
+// and with Guard in front of it, like this:
+//   "files": { "command": "node", "args": ["cli.js", "--added-by-init", "--", "npx", "-y", "some-server"] }
+//
+// So undo needs no memory: the old command is everything after "--". Changes
+// that you made to the file in the meantime are kept.
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+import { printable } from "./approve.js";
+import { redact } from "./detectors/secrets.js";
+import { homeFile, makeHomeFolder, writeWhole } from "./home.js";
+import { loadPolicy } from "./policy.js";
+
+const MARK = "--added-by-init";
+
+type Server = { command?: unknown; args?: unknown; [key: string]: unknown };
+type Start = { command: string; args: string[] }; // how to start Guard itself
+
+export function isWrapped(server: Server): boolean {
+  return Array.isArray(server.args) && server.args.includes(MARK) && server.args.includes("--");
+}
+
+// Returns the changed server, or undefined if there is nothing to do.
+export function wrap(server: Server, guard: Start): Server | undefined {
+  // No command = a server with a web address. Guard can't protect those yet.
+  if (typeof server?.command !== "string" || isWrapped(server)) return undefined;
+  const args = Array.isArray(server.args) ? server.args : [];
+  return { ...server, command: guard.command, args: [...guard.args, MARK, "--", server.command, ...args] };
+}
+
+export function unwrap(server: Server): Server | undefined {
+  if (!server || !isWrapped(server)) return undefined;
+  const [command, ...args] = (server.args as unknown[]).slice((server.args as unknown[]).indexOf("--") + 1);
+  return { ...server, command, args };
+}
+
+// Every list of servers in one settings file. Claude Code also keeps a list
+// for each of your projects.
+function serverLists(settings: any): Record<string, Server>[] {
+  const projects = Object.values(settings?.projects ?? {}) as any[];
+  return [settings, ...projects]
+    .map((place) => place?.mcpServers)
+    .filter((list) => typeof list === "object" && list !== null && !Array.isArray(list));
+}
+
+// Change every server in the settings. Returns the names of the changed ones.
+export function changeServers(settings: any, change: (server: Server) => Server | undefined): string[] {
+  const changed: string[] = [];
+  for (const list of serverLists(settings)) {
+    for (const [name, server] of Object.entries(list)) {
+      const result = change(server);
+      if (!result) continue;
+      list[name] = result;
+      changed.push(name);
+    }
+  }
+  return changed;
+}
+
+// Where the apps keep their settings.
+function settingsFiles(): { app: string; file: string }[] {
+  const home = os.homedir();
+  const files = [
+    { app: "Claude Code", file: path.join(home, ".claude.json") },
+    { app: "Cursor", file: path.join(home, ".cursor", "mcp.json") },
+  ];
+  const desktop = (folder: string) =>
+    files.push({ app: "Claude Desktop", file: path.join(folder, "Claude", "claude_desktop_config.json") });
+
+  if (process.platform === "darwin") {
+    desktop(path.join(home, "Library", "Application Support"));
+  } else if (process.platform === "win32") {
+    desktop(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"));
+    // The version from the Microsoft Store keeps its files somewhere else.
+    const packages = path.join(process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local"), "Packages");
+    if (fs.existsSync(packages)) {
+      for (const name of fs.readdirSync(packages)) {
+        if (/^(Anthropic)?Claude_/i.test(name)) desktop(path.join(packages, name, "LocalCache", "Roaming"));
+      }
+    }
+  } else {
+    desktop(process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"));
+  }
+  return files.filter(({ file }) => fs.existsSync(file));
+}
+
+const DEFAULT_POLICY = `# Your MCP Guard rules. They count for every server behind Guard.
+# After a change, restart your AI app.
+
+# Tools that may never be called:
+# tools:
+#   deny: [write_file, delete_file]
+
+# The only folders that tools may touch:
+# paths:
+#   roots: ["C:/Users/you/projects"]
+
+# What to do with suspicious answers and tools?
+#   warn:  pass them along, with a warning (the default)
+#   block: do not pass them along. Safer, but Guard is sometimes wrong.
+onFlag: warn
+`;
+
+function readSettings(file: string) {
+  const text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""); // some editors add an invisible mark
+  return { text, settings: JSON.parse(text) };
+}
+
+function save(file: string, oldText: string, settings: object) {
+  // A copy first. It is in your own folder, because settings can hold keys.
+  const time = new Date().toISOString().replace(/[:.]/g, "-");
+  const backup = homeFile("backups", `${time}-${path.basename(file)}`);
+  fs.mkdirSync(path.dirname(backup), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(backup, oldText, { mode: 0o600 });
+
+  // Keep the look of the file: the same spaces at the start of the lines.
+  const indent = oldText.match(/^[ \t]+(?=")/m)?.[0] ?? 2;
+  const real = fs.realpathSync(file); // the file can be a link to another place
+  writeWhole(real, JSON.stringify(settings, null, indent) + (oldText.endsWith("\n") ? "\n" : ""), fs.statSync(real).mode);
+}
+
+async function sayYes(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    console.log("Nothing was changed. To say yes without a question, add --yes");
+    return false;
+  }
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await terminal.question(question + " [y/N] ");
+  terminal.close();
+  return /^y(es)?$/i.test(answer.trim());
+}
+
+const OPTIONS = ["--yes", "--no-classifier"];
+
+export async function runInit(action: "init" | "undo", args: string[]): Promise<number> {
+  const files: { app: string; file: string }[] = [];
+  let policy: string | undefined;
+  const rest = [...args];
+  while (rest.length > 0) {
+    const arg = rest.shift()!;
+    if (arg === "--file" && rest[0]) files.push({ app: "Settings", file: path.resolve(rest.shift()!) });
+    else if (arg === "--policy" && rest[0]) policy = path.resolve(rest.shift()!);
+    else if (!OPTIONS.includes(arg)) {
+      console.error(`Unknown option "${arg}". Usage: mcp-guard ${action} [--yes] [--file settings.json]` + (action === "init" ? " [--policy file] [--no-classifier]" : ""));
+      return 1;
+    }
+  }
+  if (policy) loadPolicy(policy); // throws if something is wrong with it
+
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  if (action === "init") {
+    // npx puts Guard in a temporary folder. Your settings would point to
+    // nothing as soon as that folder is cleaned.
+    if (/[\\/]_npx[\\/]/.test(cli)) {
+      console.error("Install Guard first (npm install -g ...), then run: mcp-guard init");
+      return 1;
+    }
+    if (!fs.existsSync(cli)) {
+      console.error("Build Guard first: npm run build. Then run: node dist/cli.js init");
+      return 1;
+    }
+  }
+  makeHomeFolder();
+
+  const noClassifier = args.includes("--no-classifier");
+  const guard: Start = {
+    command: process.execPath,
+    args: [cli, ...(policy ? ["--policy", policy] : []), ...(noClassifier ? ["--no-classifier"] : [])],
+  };
+  const change = action === "init" ? (server: Server) => wrap(server, guard) : unwrap;
+
+  // First only look, and show what would change.
+  const todo: string[] = [];
+  for (const { app, file } of files.length ? files : settingsFiles()) {
+    try {
+      const names = changeServers(readSettings(file).settings, change);
+      console.log(`${app} (${file}): ${names.length ? printable(redact(names.join(", "))) : "nothing to change"}`);
+      if (names.length) todo.push(file);
+    } catch (error) {
+      console.log(`${app} (${file}): skipped, it could not be read: ${(error as Error).message}`);
+    }
+  }
+  if (todo.length === 0) {
+    console.log(action === "init" ? "No servers to protect were found." : "Guard is not in front of any server.");
+    return 0;
+  }
+
+  console.log("\nClose these apps first. Otherwise they can write their old settings back.");
+  const question = action === "init" ? "Put Guard in front of these servers?" : "Take Guard away from these servers?";
+  if (!args.includes("--yes") && !(await sayYes(question))) return 0;
+
+  for (const file of todo) {
+    // Read again: the app may have changed the file since we looked.
+    const { text, settings } = readSettings(file);
+    changeServers(settings, change);
+    save(file, text, settings);
+    console.log("Changed: " + file);
+  }
+  console.log(`The old settings are saved in ${homeFile("backups")}`);
+
+  if (action === "init") {
+    if (!fs.existsSync(homeFile("policy.yaml"))) fs.writeFileSync(homeFile("policy.yaml"), DEFAULT_POLICY, { mode: 0o600 });
+    console.log(`Your rules are in ${policy ?? homeFile("policy.yaml")}`);
+    if (!noClassifier) {
+      console.log("Getting the AI model ready (the first time, this downloads about 300 MB)...");
+      try {
+        const { loadClassifier } = await import("./detectors/classifier.js");
+        await loadClassifier();
+      } catch (error) {
+        console.log(`That did not work: ${(error as Error).message}. Guard tries again when it starts.`);
+      }
+    }
+    console.log("Done. Start your AI app again. To go back: mcp-guard undo");
+  } else {
+    console.log("Done. Start your AI app again.");
+  }
+  return 0;
+}
