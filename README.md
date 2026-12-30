@@ -25,7 +25,7 @@ flowchart LR
 You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```
-npm install -g https://github.com/SarthakSirohi/MCP-Guard-Production/releases/download/v0.2.0/mcp-guard-local-0.2.0.tgz
+npm install -g mcp-guard-local
 mcp-guard init
 ```
 
