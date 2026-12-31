@@ -8,9 +8,17 @@
 - **A tool that a server adds later is blocked** until you approve it. Before, only a changed tool was blocked. The first time Guard sees a server, it still trusts the tools that look clean.
 - A call to a tool that the server never listed is blocked.
 - A request that leads to Guard's own files (`~/.mcp-guard`, and the file after `--policy`) is blocked. Before, a file server could change your rules or approve a tool.
+- **Secrets in answers are hidden.** The AI sees `[SECRET HIDDEN BY MCP GUARD: AWS key]` in place of the key. Before, it saw the key and a warning. If the AI tries to write that text back into a file, Guard blocks the call, so your real key is not lost.
+- Guard knows about 20 more kinds of secrets, like Hugging Face, SendGrid, Telegram, Discord, Docker, PyPI and Azure.
+- The folder rule (`paths`) looks in more places: names of fields, lists that are written as one text, texts with spaces around the path, and the inputs of prompts.
 - A server only gets a few harmless environment variables, the ones in its own settings, and the ones you allow with `env` in your policy. Before, it got all of yours.
 
+### New
+- **Ask me first:** put a risky tool on the `ask` list under `tools`, and it only runs after you say yes. This needs an AI app that can show the question, like Claude Code. In other apps, the tool stays blocked.
+
 ### Good to know
+- `args` under `paths` now also counts for inputs inside other inputs. Is something blocked that is not a path? Add its name to `ignore`.
+- Is one of the new kinds of secrets in the command of a server? Then Guard sees it as a new server, and trusts its tools once more.
 - Did an update of a server bring new tools? They are blocked now. See them with `mcp-guard approve`.
 - A tool that version 0.2 hid because of your `deny` or `allow` rules has no fingerprint yet. If you allow it later, approve it once.
 

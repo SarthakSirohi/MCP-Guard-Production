@@ -99,4 +99,4 @@ it("adds the names of the variables when you run it again", () => {
   expect(args()).toContain("--env=KEY,OTHER");
   run("undo", "--yes");
   expect(args()).toEqual(["x"]);
-});
+}, 30_000); // it starts the command 5 times

@@ -40,9 +40,13 @@ it("serves two Guards, and a long answer does not hold up a short one", async ()
 }, 300_000);
 
 it("does not talk to a program without the key", async () => {
-  const guard = startGuard(home, writeServer(home, `text(id, "hi");`, ["t"]), []);
+  // Its own folder, so it is another server. In the same one, "t" would be a tool
+  // that was added later: blocked, and then nobody starts the helper.
+  const folder = path.join(home, "other-server");
+  fs.mkdirSync(folder);
+  const guard = startGuard(home, writeServer(folder, `text(id, "hi");`, ["t"]), []);
   await guard.ask("tools/list");
-  await guard.call("t"); // now the helper runs
+  expect((await guard.call("t")).result.content[0].text).toBe("hi"); // now the helper runs
   const socket = net.connect(helperAddress());
   const lines: string[] = [];
   readline.createInterface({ input: socket }).on("line", (line) => lines.push(line));

@@ -123,6 +123,11 @@ const DEFAULT_POLICY = `# Your MCP Guard rules. They count for every server behi
 # tools:
 #   deny: [write_file, delete_file]
 
+# Tools that only run after you say yes, every time. Your AI app has to be able
+# to show the question. Claude Code can. In other apps, the tool may stay blocked:
+# tools:
+#   ask: [send_email]
+
 # The only folders that tools may touch:
 # paths:
 #   roots: ["C:/Users/you/projects"]

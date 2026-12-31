@@ -10,7 +10,7 @@ import * as readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectToServer } from "../src/inspect.js";
-import { checkCall, checkPath, checkTool, loadPolicy, policySchema } from "../src/policy.js";
+import { checkCall, checkPath, checkTool, loadPolicy, mustAsk, policySchema, textInputs } from "../src/policy.js";
 
 // A temporary playground:
 //   demo/        the allowed folder
@@ -51,6 +51,12 @@ describe("tool rules", () => {
   it("blocks everything when the allow list is empty", () => {
     expect(checkTool("a", { tools: { allow: [] } })).toBeDefined();
   });
+});
+
+it("knows which tools you want to be asked about", () => {
+  const policy = policySchema.parse({ tools: { ask: ["remove"] } });
+  expect(checkTool("remove", policy)).toBeUndefined();
+  expect([mustAsk("remove", policy), mustAsk("read", policy), mustAsk("remove", undefined)]).toEqual([true, false, false]);
 });
 
 describe("path rules", () => {
@@ -111,6 +117,30 @@ describe("finding paths", () => {
     }
   });
 
+  it("finds a path in a name, with spaces around it, and in a rule of yours", () => {
+    const bad = path.join(evil, "secret.txt");
+    expect(check({ files: { [bad]: "new text" } })).toContain("outside");
+    expect(check({ files: { [path.join(root, "ok.txt")]: "new text" } })).toBeUndefined();
+    expect(check({ anything: `  ${bad}\n` })).toContain("outside");
+    expect(check({ steps: [{ source: "secret.txt" }] })).toContain("outside"); // "source" always holds a path
+    expect(check({ steps: [{ source: "https://example.com" }] })).toBeUndefined();
+    expect(check({ steps: [{ where: "secret.txt" }] }, { args: ["where"] })).toContain("outside");
+    expect(check({ source: "web" }, { ignore: ["source"] })).toBeUndefined();
+  });
+
+  it("looks inside a list that is written as a text, but not inside the text of a file", () => {
+    const packed = JSON.stringify([path.join(evil, "secret.txt")]);
+    const policy = policySchema.parse({ paths: { roots: [root] } });
+    const call = (schema: object) => checkCall({ name: "t", arguments: { x: packed } }, policy, textInputs({ inputSchema: { properties: { x: schema } } }));
+    for (const schema of [{ type: "array" }, {}, { anyOf: [{ type: "string" }, { type: "array" }] }, { type: ["string", "array"] }]) {
+      expect(call(schema), JSON.stringify(schema)).toContain("outside");
+    }
+    for (const schema of [{ type: "string" }, { type: ["string", "null"] }, { anyOf: [{ type: "string" }, { type: "null" }] }]) {
+      expect(call(schema), JSON.stringify(schema)).toBeUndefined();
+    }
+    expect(textInputs({ inputSchema: 5 }).size + textInputs(null).size).toBe(0);
+  });
+
   it("finds paths written in another way", () => {
     for (const value of ["../demo-evil/secret.txt", "a/../../../x", "~/x", "$HOME/x", "%APPDATA%\\x", pathToFileURL(evil).href, "/etc/passwd"]) {
       expect(check({ q: value }), value).toBeDefined();
@@ -137,6 +167,9 @@ describe("finding paths", () => {
     expect(read(pathToFileURL(path.join(root, "ok.txt")).href)).toBe("forward");
     expect(read(pathToFileURL(path.join(evil, "secret.txt")).href)).toBe("block");
     expect(read(pathToFileURL(root).href + "/%2e%2e/demo-evil/secret.txt")).toBe("block");
+    const prompt = (file: string) => inspectToServer({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name: "p", arguments: { file } } }, policy).action;
+    expect(prompt(path.join(root, "ok.txt"))).toBe("forward");
+    expect(prompt(path.join(evil, "secret.txt"))).toBe("block");
     expect(read("notes://today")).toBe("forward");
     expect(read(5)).toBe("block");
   });

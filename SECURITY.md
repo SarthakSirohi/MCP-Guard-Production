@@ -13,11 +13,12 @@ Only the newest version gets fixes.
 Yes, please report:
 
 - a tool call that breaks a `deny`, `allow` or `paths` rule and is still passed along
+- a tool on the `ask` list that runs without your yes, or a question that does not show what will really run
 - a changed or added tool that Guard does not notice
 - a server that gets an environment variable that you did not allow
 - a way for a server to read or change Guard's own files through Guard
 - a way for another user of the same computer to talk to the model helper
-- a secret of a kind that Guard knows, but that still ends up in the log
+- a secret of a kind that Guard knows, but that still ends up in the log or reaches the AI
 
 Already known, so a normal issue is fine:
 

@@ -9,11 +9,11 @@
 import { scoreText, THRESHOLD, TOOL_BLOCK, TOOL_WARN } from "./detectors/classifier.js";
 import { checkDescription } from "./detectors/description.js";
 import { isApproved } from "./approve.js";
-import { findSecret } from "./detectors/secrets.js";
+import { findSecret, hasHiddenSecret } from "./detectors/secrets.js";
 import { collectStrings } from "./detectors/strings.js";
 import { touchesOwnFiles } from "./home.js";
 import { classify } from "./messages.js";
-import { checkCall, checkResource } from "./policy.js";
+import { checkCall, checkPrompt, checkResource } from "./policy.js";
 import type { Policy } from "./policy.js";
 
 export type InspectResult = {
@@ -32,7 +32,8 @@ export const blockedTools = new Map<string, string>();
 
 // Every tool that the server has put in its list. A tool that is not in here
 // was never checked, so it can't be called.
-export const listedTools = new Set<string>();
+// For each one: the names of its inputs that are meant to be a text.
+export const listedTools = new Map<string, Set<string>>();
 
 // A message we can't understand can't be checked, so don't let it through.
 const NOT_VALID: InspectResult = { action: "block", reason: "not a valid MCP message" };
@@ -47,9 +48,14 @@ export function inspectToServer(msg: unknown, policy?: Policy): InspectResult {
     if (problem) return { action: "block", reason: problem };
   }
 
+  if (policy && method === "prompts/get") {
+    const problem = checkPrompt(params, policy);
+    if (problem) return { action: "block", reason: problem };
+  }
+
   if (method === "tools/call") {
     // 1. Your rules
-    const problem = policy && checkCall(params, policy);
+    const problem = policy && checkCall(params, policy, listedTools.get(String(params?.name)));
     if (problem) return { action: "block", reason: problem };
 
     // 2. Did a detector catch this tool earlier?
@@ -64,6 +70,12 @@ export function inspectToServer(msg: unknown, policy?: Policy): InspectResult {
     // 4. Is there a secret in the arguments?
     const secret = findSecret(params);
     if (secret) return { action: "block", reason: `secret found in the tool call: ${secret}` };
+
+    // 5. Or the text that Guard put in place of a secret? A server that saves
+    // it would overwrite the real secret.
+    if (collectStrings(params).some(hasHiddenSecret)) {
+      return { action: "block", reason: "the tool call has the text in it that Guard puts in place of a secret. Saving it would destroy the real secret, so leave that part out or ask the user to do it" };
+    }
   }
 
   // Any request at all, because "resources/read" can open a file too.

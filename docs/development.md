@@ -31,6 +31,7 @@ On Windows, if `npm test` says that Vitest failed to find the runner, open the f
 | `src/policy.ts` | Your rules: tools and folders |
 | `src/detectors/` | Hidden orders, changed tools, secrets, and the AI model |
 | `src/model/` | The background program that holds the AI model for all Guards |
+| `src/ask.ts` | "Ask me first": shows you a question before a tool runs |
 | `src/approve.ts` | The waiting list and your approvals |
 | `src/init.ts` | `init` and `undo` |
 

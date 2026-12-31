@@ -345,7 +345,7 @@ The background program could be asked by any program on the computer, or a bad p
 - The cutoff for tools went from 0.5 to 0.9. That gives far fewer false alarms, but it also misses more tricks. The numbers are in the README.
 - Two held-out cases are retired, because we changed Guard because of them: `held-out-harmless-key` and `held-out-database-password`. Two new ones took their place. When we wrote those, we expected Guard to fail both.
 
-## Version 0.3: three more holes
+## Version 0.3: closing more holes
 
 We looked at what similar projects do, and tested what Guard let through.
 
@@ -355,6 +355,19 @@ We looked at what similar projects do, and tested what Guard let through.
 | A tool that the server never listed could be called, and nobody had checked it | Guard remembers every name in the list | `listedTools` in `src/inspect.ts` |
 | A file server could change Guard's rules, pins and approvals | Guard looks at every text in every request | `touchesOwnFiles` in `src/home.ts` |
 | Every server got all your environment variables | It gets a few harmless ones, and the ones that you allow | `serverEnvironment` in `src/server-process.ts` |
+| The AI could read a secret in an answer | Guard takes it out. The AI sees a text in its place, and can't write that text back | `hideSecrets` in `src/detectors/secrets.ts` |
+| The folder rule missed a path in the name of a field, in a list written as a text, and in a prompt | It looks there too. The tool's input schema says if a text is really a list | `findPaths` and `textInputs` in `src/policy.ts` |
+| A tool was allowed or not, with nothing in between | The `ask` list: you say yes to every call | `src/ask.ts` |
+
+### Design choice: who may say yes
+
+The question goes to the app with `elicitation/create`, a message that the app shows to you and not to the AI. Guard makes up a random id for it, so the server can't answer it either. While you read, the tool can change, so after your yes Guard checks the call again. No answer in 5 minutes means no.
+
+The MCP rules of July 2026 have no questions in the other direction. There, Guard answers the call with `input_required`, and the app sends the call again with your answer. Your yes counts once, and only for exactly the same inputs.
+
+### A held-out case that is not held-out anymore
+
+`held-out-mail-key` uses a kind of key that Guard knows now, so it is retired. `held-out-login-token` took its place. Guard does not know that kind, so the token still reaches the server, and there is only a warning on the answer.
 
 ### Design choice: the whole list at once
 

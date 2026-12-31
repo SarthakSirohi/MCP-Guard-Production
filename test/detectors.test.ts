@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDescription } from "../src/detectors/description.js";
 import { canonicalJson, checkPins, hashTool, loadPins } from "../src/detectors/pins.js";
-import { findSecret, redact } from "../src/detectors/secrets.js";
+import { findSecret, hasHiddenSecret, hideSecrets, redact } from "../src/detectors/secrets.js";
 import { inspectToHost } from "../src/inspect.js";
 
 // Fake keys. They only LOOK real.
@@ -157,7 +157,66 @@ describe("secrets detector", () => {
     expect(findSecret("use postgres://admin:BlueTiger42@db.shop.example/orders")).toBe("database password");
   });
 
+  // Built from pieces too. None of them is real.
+  const mixed = (length: number) => "a1B2c3D4".repeat(20).slice(0, length);
+  const hex = (length: number) => "a1b2c3d4".repeat(20).slice(0, length);
+  it.each([
+    ["GitLab token", "glrt-" + mixed(20)],
+    ["PyPI token", "pypi-" + "AgE" + mixed(60)],
+    ["Docker token", "dckr_" + "pat_" + mixed(27)],
+    ["Slack token", "xapp-" + "1-A0-" + mixed(30)],
+    ["Discord webhook", "https://discord.com/api/" + "webhooks/123456789012345678/" + mixed(68)],
+    ["Telegram bot token", "123456789:" + "AA" + mixed(33)],
+    ["SendGrid key", "SG." + mixed(22) + "." + mixed(43)],
+    ["Google key", "GOCSPX-" + mixed(28)],
+    ["Google key", "ya29." + mixed(60)],
+    ["Stripe key", "whsec_" + mixed(32)],
+    ["Hugging Face token", "hf_" + mixed(34)],
+    ["Groq key", "gsk_" + mixed(52)],
+    ["xAI key", "xai-" + mixed(80)],
+    ["Supabase key", "sbp_" + hex(40)],
+    ["DigitalOcean token", "dop_v1_" + hex(64)],
+    ["Databricks token", "dapi" + hex(32)],
+    ["Shopify token", "shpat_" + hex(32)],
+    ["Notion token", "ntn_" + mixed(46)],
+    ["Linear key", "lin_api_" + mixed(40)],
+    ["Atlassian token", "ATATT3" + mixed(100)],
+    ["Vault token", "hvs." + mixed(24)],
+    ["Azure storage key", "AccountKey=" + mixed(86) + "=="],
+    ["AWS secret key", 'aws_secret_access_key = "' + mixed(40) + '"'],
+    ["AWS secret key", String.raw`{\"AWS_SECRET_ACCESS_KEY\": \"${mixed(40)}\"}`],
+  ])("knows a %s: %s", (name, secret) => {
+    expect(findSecret({ text: `use ${secret} for this` })).toBe(name);
+    const { value, found } = hideSecrets(`use ${secret} for this`);
+    expect(found).toEqual([name]);
+    expect(value).not.toContain("a1");
+    expect(value).toMatch(/^use .*for this$/);
+  });
+
+  it("hides secrets, and leaves everything else as it was", () => {
+    const { value, found } = hideSecrets({ n: 1, ok: true, no: null, list: [`a ${AWS} b ${SK}`, "c"], [GITHUB]: "d" });
+    expect(value).toEqual({
+      n: 1, ok: true, no: null, "[SECRET HIDDEN BY MCP GUARD: GitHub token]": "d",
+      list: ["a [SECRET HIDDEN BY MCP GUARD: AWS key] b [SECRET HIDDEN BY MCP GUARD: sk- key]", "c"],
+    });
+    expect(found.sort()).toEqual(["AWS key", "GitHub token", "sk- key"]);
+    expect(hasHiddenSecret(value.list[0])).toBe(true);
+    expect(findSecret(value)).toBeUndefined();
+    expect(hideSecrets({ a: "hello" })).toEqual({ value: { a: "hello" }, found: [] });
+  });
+
+  it("hides a private key, but not the text after it", () => {
+    expect(hideSecrets(`A\n${PRIVATE}\nB`).value).toBe("A\n[SECRET HIDDEN BY MCP GUARD: private key]\nB");
+    expect(redact("-----BEGIN OPENSSH PRIVATE KEY-----\nabc+/123=\nabc")).toBe("[REDACTED]"); // cut off
+    const start = Date.now();
+    redact("-----BEGIN PRIVATE KEY-----".repeat(20_000)); // half a MB of tricks
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+
   it("stays quiet on normal arguments", () => {
+    for (const fine of ["hf_model", "SG.1.2", "at 12:30:AA", "dapi", "whsec_x", "AccountKey=<your key>", "aws_secret_access_key=", "commit a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4", "xai-org/grok"]) {
+      expect(findSecret(fine), fine).toBeUndefined();
+    }
     expect(findSecret({ text: "hello", n: 5, ok: true, nothing: null })).toBeUndefined();
     expect(findSecret({ text: "task-with-a-very-long-name-in-it" })).toBeUndefined();
     expect(findSecret(undefined)).toBeUndefined();

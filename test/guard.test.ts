@@ -123,15 +123,15 @@ it("does not accept a typo in its options", () => {
   expect(run.stderr).toContain('unknown option "--polici"');
 });
 
-it("uses policy.yaml from its own folder, and warns about secrets in answers", async () => {
+it("uses policy.yaml from its own folder, and hides secrets in answers", async () => {
   fs.writeFileSync(path.join(home, "policy.yaml"), "tools:\n  deny: [remove]\n");
   const server = writeServer(home, `text(id, "the key is AKIAIOSFODNN7EXAMPLE");`, ["read", "remove"]);
   const guard = startGuard(home, server);
   await guard.ask("tools/list"); // like every app does first
   expect((await guard.call("remove")).result.content[0].text).toContain("deny list");
   const { content } = (await guard.call("read")).result;
-  expect(content[0].text).toContain("it contains a secret (AWS key)");
-  expect(content[1].text).toContain("AKIA"); // still there: you may need it
+  expect(content[0].text).toContain("a secret in it (AWS key), which Guard has hidden");
+  expect(content[1].text).toBe("the key is [SECRET HIDDEN BY MCP GUARD: AWS key]");
   await guard.stop();
   expect(readAudit(home).at(-1)).toMatchObject({ tool: "read", decision: "flag" });
   expect(readAudit(home).at(-1).server).toContain("server.mjs");
@@ -149,7 +149,7 @@ it("puts the warning in the structured data too, and keeps its shape", async () 
   expect(content[0].text).toContain("[MCP Guard warning]");
   expect(structuredContent).toEqual({
     count: 2,
-    items: [{ id: "abc", note: expect.stringMatching(/^\[MCP Guard warning\][^]*the key is AKIA/) }, { id: "def", note: "all is fine" }],
+    items: [{ id: "abc", note: expect.stringMatching(/^\[MCP Guard warning\][^]*the key is \[SECRET HIDDEN BY MCP GUARD: AWS key\]$/) }, { id: "def", note: "all is fine" }],
   });
 }, 30_000);
 

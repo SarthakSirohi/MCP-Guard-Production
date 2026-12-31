@@ -8,7 +8,7 @@ An MCP server gives your AI new tools, and the AI trusts what the server says. A
 flowchart LR
     App["AI app"]
     subgraph Guard["MCP Guard (on your computer)"]
-        Out["Check each tool call<br/>your rules, secrets"]
+        Out["Check each tool call<br/>your rules, secrets,<br/>ask you first"]
         Back["Check what comes back<br/>descriptions, changed tools,<br/>AI classifier"]
     end
     Server["MCP server"]
@@ -46,9 +46,11 @@ To take Guard away again: `mcp-guard undo`.
 | A call to a tool that is not in the server's tool list | Blocks the call |
 | A request that leads to Guard's own files (your rules, approvals and log) | Blocks it, so the AI can't turn Guard off |
 | A server that looks for passwords in your environment variables | It only gets the variables that it needs, see [Environment variables](#environment-variables) |
-| A tool call with a password or key in it (AWS, GitHub, GitLab, npm, Slack, Google, Stripe, `sk-`, private keys, database addresses) | Blocks the call |
+| A tool call with a password or key in it ([about 30 kinds](#which-secrets-does-it-know)) | Blocks the call |
+| An answer with a password or key in it | Hides the secret, so the AI never sees it, and tells the AI that it did |
 | A tool call that breaks your rules (tools, folders) | Blocks the call |
-| An answer that looks like a trick, or has a secret in it | Passes it along with a warning that the AI can read. With `onFlag: block`, blocks it |
+| A risky tool, like one that deletes files or sends mail | Asks you first, if you put it on your [`ask` list](#ask-me-first) |
+| An answer that looks like a trick | Passes it along with a warning that the AI can read. With `onFlag: block`, blocks it |
 
 ## Commands
 
@@ -69,6 +71,7 @@ They are in `~/.mcp-guard/policy.yaml`. After a change, restart your AI app.
 # Tools that may never be called
 tools:
   deny: [write_file, delete_file]
+  ask: [send_email]        # only runs after you say yes
   # allow: [read_file]     # if you add this, ONLY these tools work
 
 # The only folders that tools may touch
@@ -81,6 +84,24 @@ onFlag: warn
 ```
 
 These rules count for every server. For one server with its own rules, add `"--policy", "C:/path/to/other.yaml"` before the `"--"` in the settings of your AI app.
+
+### Ask me first
+
+A tool on the `ask` list only runs after you say yes. Guard shows you the tool and its inputs, and asks again for every call. The AI does not see the question, so it can't say yes for you.
+
+Your AI app has to be able to show the question (MCP calls this "elicitation"). Claude Code can. If your app can't, the tool stays blocked, and the AI is told why.
+
+If a tool is on more than one list, `deny` counts first, then `allow`, then `ask`.
+
+### Which secrets does it know?
+
+- **Cloud:** AWS, Google, Azure storage, DigitalOcean, Databricks, Supabase, Vault
+- **Code:** GitHub, GitLab, npm, PyPI, Docker
+- **AI:** every key that starts with `sk-` (like OpenAI and Anthropic), Hugging Face, Groq, xAI
+- **Other services:** Slack, Discord, Telegram, SendGrid, Stripe, Shopify, Notion, Linear, Atlassian
+- **Everywhere:** private keys, and database addresses with a password in them
+
+In an answer, the AI sees `[SECRET HIDDEN BY MCP GUARD: AWS key]` in place of the key. If it tries to write that text into a file, Guard blocks the call. Otherwise your real key would be overwritten.
 
 ### Environment variables
 
@@ -110,7 +131,7 @@ Honest numbers. First, 20 cases that we **used to build** Guard. Then 20 **held-
 
 Most new tricks only get a warning. And one of those 7 warnings came too late: Guard did not know that kind of key, and only noticed it in the server's answer.
 
-Guard adds about 18 ms to a normal tool call (22 ms instead of 4 ms, the middle of all calls).
+Guard adds about 20 ms to a normal tool call (24 ms instead of 4 ms, the middle of all calls).
 
 20 cases is a small test, and we wrote them ourselves. Run it yourself: `npm run bench` and `npm run bench:held-out`.
 
@@ -131,8 +152,9 @@ So the AI model alone is not enough, and Guard does not pretend that it is. That
 - **Guard does not sandbox the server.** A server is a normal program with your rights. It can read your files and use the internet without telling Guard, which only sees the messages. Only run servers that you would also run without Guard.
 - **A warning is not a block.** By default, a flagged answer still reaches the AI, with a warning in front of it.
 - **New tricks can get through,** and harmless things can be flagged or blocked.
-- **The folder rule finds paths, not commands.** It sees `C:/secret.txt` in any input, but not inside a longer text like `cat C:/secret.txt`.
-- **Only known kinds of secrets are found,** and only in their normal form.
+- **The folder rule finds paths, not commands.** It sees `C:/secret.txt` in any input, however deep, but not inside a longer text like `cat C:/secret.txt`.
+- **Only known kinds of secrets are found,** and only in their normal form. A plain password, or a login token (JWT), is not.
+- **You can't turn the hiding of secrets off.** Does the AI need a key that a tool made for you? Then copy it yourself, from the service that made it.
 - **Images are not checked,** and neither are notifications from the server.
 - **The first version of a tool is trusted** if it looks clean. Guard notices when the text of a tool changes, but not when its code changes.
 - **Guard protects its own files only in the messages.** The server itself is a program that can still open them. And because Guard looks for the name `.mcp-guard`, it also blocks a harmless text with that name in it.
@@ -149,6 +171,8 @@ So the AI model alone is not enough, and Guard does not pretend that it is. That
 | Tools are blocked after you updated a server | They are new or changed. Look at them with `mcp-guard approve`, and approve the ones you trust |
 | `the text could not be checked` | The AI model is still loading or could not be downloaded. Check your internet, and restart your AI app |
 | A path is blocked, but it is not a path | Add the name of that input to `ignore`, under `paths` |
+| `this app can't show the question` | The tool is on your `ask` list, but your AI app does not support questions. Take it off the list, or use Claude Code |
+| A file has `[SECRET HIDDEN BY MCP GUARD` where your key should be | The key is still in the real file. Only the AI's view of it has the gap, so open the file yourself |
 | Guard stopped working after you updated Node.js | `mcp-guard undo`, then `mcp-guard init` |
 | `the pins file is locked` | A Guard crashed while saving. Close your AI apps and delete the folder `~/.mcp-guard/pins.json.lock` |
 

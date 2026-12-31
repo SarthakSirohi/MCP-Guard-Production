@@ -4,7 +4,9 @@
 //   checkTool   may this tool be used?
 //   checkPath   is this path inside an allowed folder?
 //   checkCall   checks one whole tool call, using the two above
+//   mustAsk     do you want to be asked before this tool runs?
 //   checkResource  checks a request to read a resource, which can be a file
+//   checkPrompt  checks the inputs of a prompt, which can be files too
 //
 // The check functions return the reason for blocking,
 // or undefined if everything is fine.
@@ -23,6 +25,8 @@ export const policySchema = z.strictObject({
     .strictObject({
       allow: z.array(z.string()).optional(),
       deny: z.array(z.string()).optional(),
+      // These tools only run after you say yes, every time (see ask.ts).
+      ask: z.array(z.string()).optional(),
     })
     .optional(),
   paths: z
@@ -63,6 +67,11 @@ export function checkTool(tool: string, policy: Policy): string | undefined {
     return `tool "${tool}" is not on the allow list`;
   }
   return undefined;
+}
+
+// The rules above come first: a denied tool is blocked, not asked about.
+export function mustAsk(tool: string, policy: Policy | undefined): boolean {
+  return policy?.tools?.ask?.includes(tool) ?? false;
 }
 
 // Find the real location of a path, following symlinks. A new file does
@@ -140,14 +149,45 @@ function isWebAddress(text: string): boolean {
   return /^https?:\/\//i.test(text) && !/(^|[\\/])\.\.([\\/]|$)/.test(text);
 }
 
-function findPaths(value: unknown, name: string, ignore: string[]): string[] {
-  if (ignore.includes(name)) return [];
-  if (Array.isArray(value)) return value.flatMap((inner) => findPaths(inner, name, ignore));
+type PathRules = NonNullable<Policy["paths"]>;
+
+function findPaths(value: unknown, name: string, rules: PathRules): string[] {
+  if (rules.ignore?.includes(name)) return [];
+  if (Array.isArray(value)) return value.flatMap((inner) => findPaths(inner, name, rules));
   if (typeof value === "object" && value !== null) {
-    return Object.entries(value).flatMap(([key, inner]) => findPaths(inner, key, ignore));
+    // A name can be a path too: { files: { "/etc/hosts": "new text" } }
+    return Object.entries(value).flatMap(([key, inner]) => [...(looksLikePath(key.trim()) ? [key.trim()] : []), ...findPaths(inner, key, rules)]);
   }
-  if (typeof value !== "string" || value === "") return [];
-  return looksLikePath(value) || (isPathName(name) && !isWebAddress(value)) ? [value] : [];
+  if (typeof value !== "string" || value.trim() === "") return [];
+  // Some servers remove the spaces around a path, so check it both ways.
+  const texts = [...new Set([value, value.trim()])];
+  const isPath = (rules.args.includes(name) || isPathName(name)) && !isWebAddress(value.trim());
+  return isPath ? texts : texts.filter(looksLikePath);
+}
+
+// c) A list or an object, written as one text: '["/etc/passwd"]'. Many servers
+// made with Python turn that back into a list, if the input is not meant to be
+// a text. If it is, like the "content" of a file, then leave it alone.
+function unpack(value: unknown): unknown {
+  if (typeof value !== "string" || !/^\s*[[{]/.test(value)) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+// Which inputs of this tool are meant to be a text? Its input schema says so.
+export function textInputs(tool: any): Set<string> {
+  const isText = (schema: any): boolean => {
+    const types = [schema?.type].flat();
+    if (types.includes("string")) return types.every((type) => type === "string" || type === "null");
+    const choices = schema?.anyOf ?? schema?.oneOf;
+    return Array.isArray(choices) && choices.some(isText) && choices.every((choice) => choice?.type === "null" || isText(choice));
+  };
+  const properties = tool?.inputSchema?.properties;
+  if (typeof properties !== "object" || properties === null) return new Set();
+  return new Set(Object.keys(properties).filter((name) => isText(properties[name])));
 }
 
 // Step 6: Check one whole tool call: first the tool, then its paths.
@@ -160,7 +200,8 @@ const callSchema = z.object({
 // A path argument is one path, or a list of paths.
 const pathValueSchema = z.union([z.string(), z.array(z.string())]);
 
-export function checkCall(params: unknown, policy: Policy): string | undefined {
+// "texts" are the names of the inputs that are meant to be a text.
+export function checkCall(params: unknown, policy: Policy, texts = new Set<string>()): string | undefined {
   const call = callSchema.safeParse(params);
   if (!call.success) {
     return "the tool call is not valid";
@@ -173,7 +214,7 @@ export function checkCall(params: unknown, policy: Policy): string | undefined {
 
   for (const argName of policy.paths.args) {
     const value = call.data.arguments?.[argName];
-    if (value === undefined) continue;
+    if (value === undefined || policy.paths.ignore?.includes(argName)) continue;
 
     const parsed = pathValueSchema.safeParse(value);
     if (!parsed.success) {
@@ -188,8 +229,14 @@ export function checkCall(params: unknown, policy: Policy): string | undefined {
   }
 
   // All the other inputs, however deep they are.
-  for (const onePath of findPaths(call.data.arguments, "", policy.paths.ignore ?? [])) {
-    const pathProblem = checkPath(onePath, policy.paths.roots);
+  const packed = Object.entries(call.data.arguments ?? {}).filter(([name]) => !texts.has(name));
+  const unpacked = Object.fromEntries(packed.map(([name, value]) => [name, unpack(value)]));
+  return checkPathsIn([call.data.arguments, unpacked], policy.paths);
+}
+
+function checkPathsIn(value: unknown, rules: PathRules): string | undefined {
+  for (const onePath of findPaths(value, "", rules)) {
+    const pathProblem = checkPath(onePath, rules.roots);
     if (pathProblem) return pathProblem;
   }
   return undefined;
@@ -202,4 +249,9 @@ export function checkResource(params: unknown, policy: Policy): string | undefin
   const { uri } = (params ?? {}) as { uri?: unknown };
   if (typeof uri !== "string") return "the resource address is not valid";
   return looksLikePath(uri) ? checkPath(uri, policy.paths.roots) : undefined;
+}
+
+// Step 8: A prompt can put a file into the chat: "explain the code in <path>".
+export function checkPrompt(params: unknown, policy: Policy): string | undefined {
+  return policy.paths && checkPathsIn((params as { arguments?: unknown } | undefined)?.arguments, policy.paths);
 }

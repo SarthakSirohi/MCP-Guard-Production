@@ -5,9 +5,12 @@
 # Which tools may be called?
 #   - A tool on the deny list is always blocked (deny wins).
 #   - If there is an allow list, any tool NOT on it is blocked too.
+#   - A tool on the ask list only runs after you say yes, every time. If your
+#     AI app can't show the question, the tool is blocked.
 tools:
   allow: [echo, read_file, write_file, list_directory]
   deny: [write_file] # on both lists, so it is blocked
+  # ask: [read_file]
 
 # Which folders may be touched?
 #   - roots: the allowed folders. "." is the folder Guard was started from.

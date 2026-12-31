@@ -15,10 +15,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
+import { askInReply, askUser, canAsk, cancelCall, CANT_ASK, SAID_NO, takeAnswer, takeSecondCall, TOO_LATE } from "./ask.js";
 import { addWaiting, isApproved, printable, readWaiting, removeWaiting } from "./approve.js";
 import { setAuditServer, writeAudit } from "./audit.js";
 import { checkPins, loadPins, pinKey } from "./detectors/pins.js";
-import { findSecret, redact } from "./detectors/secrets.js";
+import { hideSecrets, redact } from "./detectors/secrets.js";
 import { homeFile, homeFolder, makeHomeFolder, protectFile } from "./home.js";
 import { blockedTools, listedTools, inspectAnswer, inspectToHost, inspectToolText, inspectToServer, inspectTool, setScorer } from "./inspect.js";
 import { findId, readLines } from "./lines.js";
@@ -27,7 +28,7 @@ import { classify } from "./messages.js";
 import { askHelper } from "./model/client.js";
 import { addRequest, hostRequests, serverRequests, takeRequest, usesNewSpec } from "./pending.js";
 import type { PendingRequest, RequestId, RequestMessage } from "./pending.js";
-import { checkTool, loadPolicy } from "./policy.js";
+import { checkTool, loadPolicy, mustAsk, textInputs } from "./policy.js";
 import type { Policy } from "./policy.js";
 import { addWarning, blockedError, sayNo } from "./reply.js";
 import { killServer, serverEnvironment, startServer } from "./server-process.js";
@@ -239,16 +240,26 @@ async function checkToolList(reply: any, isNextPage: boolean) {
   }
   removeWaiting(fineNow);
   // Only now: before this, they were not checked. (The bad ones are in blockedTools.)
-  for (const name of toolNames) listedTools.add(name);
+  for (const tool of reply.result.tools) listedTools.set(String(tool?.name), textInputs(tool));
   return { ...reply, result: { ...reply.result, tools } };
 }
 
-// Look for tricks and secrets in what the server sends.
-async function checkAnswer(msg: any): Promise<string | undefined> {
+// Take the secrets out of a message from the server. Not out of the id and the
+// method: those are not for the AI, and the app needs them as they are.
+function withoutSecrets(msg: any): { safe: any; found: string[] } {
+  const { result, error, params } = msg;
+  const { value, found } = hideSecrets({ result, error, params });
+  return { safe: { ...msg, ...value }, found }; // JSON leaves out what is undefined
+}
+
+// Look for tricks and secrets in what the server sends. "safe" is the message
+// that may go to the host, "flag" says what was wrong with it.
+async function checkAnswer(msg: any): Promise<{ safe: any; changed: boolean; flag?: string }> {
   const body = msg.result ?? msg.error ?? msg.params ?? {};
   const trick = useClassifier ? await inspectAnswer(body, Date.now() + ANSWER_TIME) : undefined;
-  const secret = findSecret(body);
-  return [trick, secret && `it contains a secret (${secret})`].filter(Boolean).join(", and ") || undefined;
+  const { safe, found } = withoutSecrets(msg);
+  const secret = found.length > 0 && `it had a secret in it (${found.join(", ")}), which Guard has hidden`;
+  return { safe, changed: found.length > 0, flag: [trick, secret].filter(Boolean).join(", and ") || undefined };
 }
 
 // Guard can't read this message, so it is not passed along. But if someone is
@@ -261,16 +272,75 @@ async function refuse(id: RequestId | undefined, request: PendingRequest | undef
   await (dir === "toHost" ? sendToHost(no) : sendToServer(no));
 }
 
+// Say no to a message from the host.
+async function blockFromHost(msg: any, id: RequestId | undefined, reason: string) {
+  const method = typeof msg?.method === "string" ? msg.method : "unknown";
+  const tool = typeof msg?.params?.name === "string" ? msg.params.name : undefined;
+  writeAudit({ id, dir: "toServer", method, tool, decision: "block", reason });
+  // Only a request waits for a reply. A notification has no id.
+  if (id !== undefined) await sendToHost(sayNo(id, method, reason, usesNewSpec(msg?.params)));
+}
+
+// Why may this message not go to the server? undefined = it may.
+function problemWith(msg: any): string | undefined {
+  const result = inspectToServer(msg, policy);
+  if (result.action === "block") return result.reason ?? "not allowed";
+  return msg?.method === "tools/call" ? uncheckedTools.get(String(msg.params?.name)) : undefined;
+}
+
+// Pass a request along. "text" is the message as the host wrote it.
+function passRequest(msg: RequestMessage, text: string | object, reason?: string) {
+  const sent = addRequest(hostRequests, msg);
+  // Write it down BEFORE it is passed along. If the server crashes and
+  // never replies, the log still shows that this request was made.
+  writeAudit({ event: "sent", id: msg.id, dir: "toServer", method: sent.method, tool: sent.toolName, decision: "forward", reason });
+  return sendToServer(text);
+}
+
+// What can the host do? It says so once, in "initialize". Since July 2026 it
+// says so in every request instead.
+let hostCapabilities: unknown;
+
+// This tool is on your "ask" list, so ask you first (see ask.ts).
+async function askFirst(msg: RequestMessage, text: string) {
+  const { id, params = {} } = msg;
+  const cantAsk = () => {
+    log(`tool "${params.name}" is on your "ask" list, but this app can't show the question, so it is blocked`);
+    return blockFromHost(msg, id, CANT_ASK);
+  };
+
+  if (usesNewSpec(params)) {
+    const second = takeSecondCall(params);
+    if (second && !second.yes) return blockFromHost(msg, id, SAID_NO);
+    if (second) {
+      const call = { ...msg, params: second.params };
+      const problem = problemWith(call);
+      return problem ? blockFromHost(msg, id, problem) : passRequest(call, call, "the user said yes");
+    }
+    const meta = params._meta as Record<string, unknown>;
+    if (!canAsk(meta["io.modelcontextprotocol/clientCapabilities"])) return cantAsk();
+    return sendToHost(askInReply(id, serverName, params));
+  }
+
+  if (!canAsk(hostCapabilities)) return cantAsk();
+  const answer = await askUser(id, serverName, params, sendToHost);
+  if (answer === "cancelled") return writeAudit({ id, dir: "toServer", method: msg.method, tool: String(params.name), decision: "block", reason: "the call was cancelled before the user answered" });
+  // Check it again: the tool can have changed while you were reading.
+  const problem = answer === "no" ? SAID_NO : answer === "too late" ? TOO_LATE : problemWith(msg);
+  return problem ? blockFromHost(msg, id, problem) : passRequest(msg, text, "the user said yes");
+}
+
 // Step 3: Host -> Guard -> server
 async function checkFromHost({ text, tooLong }: Line) {
   if (!tooLong && text.trim() === "") return;
   const msg = tooLong ? undefined : parseLine(text);
   const kind = classify(msg);
-  const { id: rawId, method, params } = (msg ?? {}) as { id?: unknown; method?: unknown; params?: { name?: unknown } };
+  const { id: rawId, method, params } = (msg ?? {}) as { id?: unknown; method?: unknown; params?: { [key: string]: unknown } };
   const id = typeof rawId === "string" || typeof rawId === "number" ? rawId : tooLong ? findId(text) : undefined;
 
   // The host answers a request from the server.
   if (kind === "success" || kind === "error") {
+    if (takeAnswer(msg)) return; // no, it is your answer to Guard's question
     const request = id === undefined ? undefined : takeRequest(serverRequests, id);
     if (request) {
       writeAudit({ event: "finished", id, dir: "toHost", method: request.method, decision: "forward", ms: Date.now() - request.startedAt });
@@ -278,25 +348,21 @@ async function checkFromHost({ text, tooLong }: Line) {
     return sendToServer(text);
   }
 
-  const result = tooLong ? { action: "block", reason: "the message is too long" } : inspectToServer(msg, policy);
-  const unchecked = method === "tools/call" ? uncheckedTools.get(String(params?.name)) : undefined;
-  if (result.action === "block" || unchecked) {
-    const reason = result.reason ?? unchecked ?? "not allowed";
-    const methodName = typeof method === "string" ? method : "unknown";
-    const tool = typeof params?.name === "string" ? params.name : undefined;
-    writeAudit({ id, dir: "toServer", method: methodName, tool, decision: "block", reason });
-    // Only a request waits for a reply. A notification has no id.
-    if (id !== undefined) await sendToHost(sayNo(id, methodName, reason, usesNewSpec(params)));
+  const problem = tooLong ? "the message is too long" : problemWith(msg);
+  if (problem) return blockFromHost(msg, id, problem);
+
+  if (method === "tools/call" && mustAsk(String(params?.name), policy)) {
+    if (kind !== "request") return blockFromHost(msg, id, CANT_ASK); // nobody waits for an answer
+    // Don't wait for you here: your answer comes in through this same function.
+    void askFirst(msg as RequestMessage, text).catch(failed);
     return;
   }
 
-  if (kind === "request") {
-    const sent = addRequest(hostRequests, msg as RequestMessage);
-    // Write it down BEFORE it is passed along. If the server crashes and
-    // never replies, the log still shows that this request was made.
-    writeAudit({ event: "sent", id, dir: "toServer", method: sent.method, tool: sent.toolName, decision: "forward" });
-  }
-  return sendToServer(text);
+  // The server never saw this call, because you did not answer yet.
+  if (method === "notifications/cancelled" && cancelCall(params?.requestId)) return;
+
+  if (method === "initialize") hostCapabilities = params?.capabilities;
+  return kind === "request" ? passRequest(msg as RequestMessage, text) : sendToServer(text);
 }
 
 // Step 4: Server -> Guard -> host
@@ -323,7 +389,8 @@ async function checkFromServer({ text, tooLong }: Line) {
       log("the server says its tools changed");
       writeAudit({ dir: "toHost", method, decision: "forward" });
     }
-    return sendToHost(text);
+    const { safe, found } = withoutSecrets(msg); // it can be a line for the app's log
+    return sendToHost(found.length > 0 ? safe : text);
   }
 
   const ms = request && Date.now() - request.startedAt; // before the classifier adds its own time
@@ -334,7 +401,7 @@ async function checkFromServer({ text, tooLong }: Line) {
   }
 
   // Anything else the server sends can reach the AI too, so read it.
-  const flag = await checkAnswer(msg);
+  const { safe, changed, flag } = await checkAnswer(msg);
   const blocked = flag !== undefined && blockFlagged;
   const decision = blocked ? "block" : flag ? "flag" : "forward";
   if (flag) {
@@ -346,7 +413,8 @@ async function checkFromServer({ text, tooLong }: Line) {
     // dir is the way the REQUEST went
     writeAudit({ event: "finished", id, dir: "toServer", method: request.method, tool: request.toolName, decision, reason: flag, ms });
     if (blocked) return sendToHost(sayNo(id!, request.method, flag, request.newSpec));
-    return sendToHost(flag && request.method === "tools/call" ? addWarning(msg, flag) : text);
+    if (flag && request.method === "tools/call") return sendToHost(addWarning(safe, flag));
+    return sendToHost(changed ? safe : text);
   }
 
   // A request from the server itself, or an error that belongs to nothing.
@@ -359,7 +427,7 @@ async function checkFromServer({ text, tooLong }: Line) {
     const asked = addRequest(serverRequests, msg as RequestMessage);
     writeAudit({ event: "sent", id, dir: "toHost", method: asked.method, tool: asked.toolName, decision, reason: flag });
   }
-  return sendToHost(text);
+  return sendToHost(changed ? safe : text);
 }
 
 // Something unexpected went wrong with one message. Don't pass it along.
