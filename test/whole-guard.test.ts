@@ -38,7 +38,7 @@ describe("the whole Guard", () => {
     child = spawn(
       process.execPath,
       [tsx, guard, "--policy", "policy.yaml", "--", process.execPath, tsx, server],
-      { cwd: base, env: { ...process.env, MCP_GUARD_HOME: base }, stdio: ["pipe", "pipe", "ignore"] },
+      { cwd: base, env: { ...process.env, MCP_GUARD_HOME: path.join(base, "home") }, stdio: ["pipe", "pipe", "ignore"] },
     );
     const lines = readline.createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
     const notifications: string[] = [];
@@ -86,7 +86,7 @@ describe("the whole Guard", () => {
     expect(page[0].text).toContain("MCP Guard warning");
     expect(page[1].text).toContain("pasta");
 
-    const audit = fs.readFileSync(path.join(base, "audit.jsonl"), "utf8");
+    const audit = fs.readFileSync(path.join(base, "home", "audit.jsonl"), "utf8");
     expect(audit).toContain("suspicious tool text");
     expect(audit).toContain("secret found in the tool call: AWS key");
     expect(audit).toContain("changed since it was pinned");

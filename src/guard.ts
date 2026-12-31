@@ -8,7 +8,7 @@
 // it along, blocks it, or flags it (a warning, but still passed along).
 //
 // How to start it:
-//   mcp-guard [--policy file] [--no-classifier] -- <command> <args...>
+//   mcp-guard [--policy file] [--no-classifier] [--env=NAME,NAME] -- <command> <args...>
 //
 // Run it:   npm run inspect:guard
 
@@ -17,20 +17,20 @@ import * as path from "node:path";
 import type { Writable } from "node:stream";
 import { addWaiting, isApproved, printable, readWaiting, removeWaiting } from "./approve.js";
 import { setAuditServer, writeAudit } from "./audit.js";
-import { loadPins, pinKey } from "./detectors/pins.js";
+import { checkPins, loadPins, pinKey } from "./detectors/pins.js";
 import { findSecret, redact } from "./detectors/secrets.js";
-import { homeFile, homeFolder, makeHomeFolder } from "./home.js";
-import { blockedTools, inspectAnswer, inspectToHost, inspectToolText, inspectToServer, inspectTool, setScorer } from "./inspect.js";
+import { homeFile, homeFolder, makeHomeFolder, protectFile } from "./home.js";
+import { blockedTools, listedTools, inspectAnswer, inspectToHost, inspectToolText, inspectToServer, inspectTool, setScorer } from "./inspect.js";
 import { findId, readLines } from "./lines.js";
 import type { Line } from "./lines.js";
 import { classify } from "./messages.js";
 import { askHelper } from "./model/client.js";
 import { addRequest, hostRequests, serverRequests, takeRequest, usesNewSpec } from "./pending.js";
 import type { PendingRequest, RequestId, RequestMessage } from "./pending.js";
-import { loadPolicy } from "./policy.js";
+import { checkTool, loadPolicy } from "./policy.js";
 import type { Policy } from "./policy.js";
-import { addWarning, blockedError, hideDeniedTools, sayNo } from "./reply.js";
-import { killServer, startServer } from "./server-process.js";
+import { addWarning, blockedError, sayNo } from "./reply.js";
+import { killServer, serverEnvironment, startServer } from "./server-process.js";
 
 // console.error writes to STDERR, so it never mixes with the
 // protocol messages on STDOUT. Never use console.log in this file!
@@ -46,7 +46,7 @@ function stopWith(message: string): never {
 // Step 1: Read the command line.
 // Everything BEFORE "--" is for Guard.
 // Everything AFTER "--" is how to start the real server.
-const USAGE = "Usage: mcp-guard [--policy file] [--no-classifier] -- <command> <args...>";
+const USAGE = "Usage: mcp-guard [--policy file] [--no-classifier] [--env=NAME,NAME] -- <command> <args...>";
 const allArgs = process.argv.slice(2); // skip "node" and "guard.ts"
 const dashIndex = allArgs.indexOf("--"); // -1 means "not found"
 if (dashIndex === -1 || dashIndex === allArgs.length - 1) stopWith(USAGE);
@@ -54,13 +54,16 @@ if (dashIndex === -1 || dashIndex === allArgs.length - 1) stopWith(USAGE);
 const [command, ...commandArgs] = allArgs.slice(dashIndex + 1);
 let policyFile: string | undefined;
 let useClassifier = true;
+let addedByInit = false;
+let envNames: string[] | undefined; // the variables that the server may have
 
 const guardArgs = allArgs.slice(0, dashIndex);
 while (guardArgs.length > 0) {
   const arg = guardArgs.shift();
   if (arg === "--policy") policyFile = guardArgs.shift() ?? stopWith("--policy needs a file name");
   else if (arg === "--no-classifier") useClassifier = false;
-  else if (arg === "--added-by-init") continue; // a mark for "mcp-guard undo"
+  else if (arg === "--added-by-init") addedByInit = true; // also a mark for "mcp-guard undo"
+  else if (arg?.startsWith("--env=")) envNames = arg.slice("--env=".length).split(",").filter(Boolean);
   // A typo must not silently turn a protection off.
   else stopWith(`unknown option "${arg}". ${USAGE}`);
 }
@@ -87,6 +90,7 @@ if (!policyFile && fs.existsSync(homeFile("policy.yaml"))) policyFile = homeFile
 if (policyFile) {
   try {
     policy = loadPolicy(policyFile);
+    protectFile(policyFile);
     log("policy loaded: " + policyFile);
   } catch (error) {
     stopWith("could not load the policy: " + (error as Error).message);
@@ -125,7 +129,21 @@ const TOOL_LIST_TIME = 45_000;
 
 // Step 2: Start the real server as our child process.
 log("starting: " + [command, ...commandArgs].join(" "));
-const child = startServer(command, commandArgs);
+
+// Which environment variables does it get? "mcp-guard init" writes down the
+// names from the server's own settings. Before version 0.3 it did not, and then
+// we can't know which ones the server needs. So don't break it, but say so.
+let serverEnv: NodeJS.ProcessEnv = process.env;
+if (addedByInit && !envNames) {
+  log("the server gets ALL your environment variables. To limit that, run: mcp-guard init");
+} else {
+  const names = [...(envNames ?? []), ...(policy?.env ?? [])];
+  serverEnv = serverEnvironment(names);
+  log("the server only gets these environment variables: " + Object.keys(serverEnv).join(", "));
+  const notSet = names.filter((name) => process.env[name] === undefined);
+  if (notSet.length > 0) log("these are allowed, but not set: " + notSet.join(", "));
+}
+const child = startServer(command, commandArgs, serverEnv);
 
 // Write one message. If the other side reads slowly, wait for it, so the
 // messages don't pile up in our memory.
@@ -155,26 +173,46 @@ function parseLine(line: string): unknown {
 // Tools whose text could not be checked yet. Only used with "onFlag: block".
 const uncheckedTools = new Map<string, string>();
 
+// Compare a list of tools with the pins. A long list comes in pages, and they
+// belong together. So only the first page decides if new tools are trusted.
+// (After it, the server has pins, and the next page would look "added later".)
+let trustNewTools = false;
+function comparePins(tools: any[], isNextPage: boolean): (string | undefined)[] {
+  try {
+    const { problems, trustNew } = checkPins(serverName, tools, isNextPage ? trustNewTools : undefined);
+    trustNewTools = trustNew;
+    return problems;
+  } catch (error) {
+    // We could not read or save the pins. Not sure = block.
+    trustNewTools = false;
+    return tools.map(() => "the pin could not be checked: " + (error as Error).message);
+  }
+}
+
 // Take the bad tools out of a tools/list reply: first the ones your policy
 // denies, then the ones a detector catches. The AI model is sometimes wrong,
 // so it blocks only if it is very sure. Else it only gives a warning, unless
 // your policy says "onFlag: block".
-async function checkToolList(reply: any) {
-  if (policy) reply = hideDeniedTools(reply, policy);
+async function checkToolList(reply: any, isNextPage: boolean) {
   if (!Array.isArray(reply.result.tools)) return reply; // not a normal list
 
   const stopAt = Date.now() + TOOL_LIST_TIME;
   const toolNames = reply.result.tools.map((tool: any) => String(tool?.name));
   const waiting = readWaiting();
   const fineNow: string[] = []; // on the waiting list, but nothing is wrong anymore
+  const pinProblems = comparePins(reply.result.tools, isNextPage);
   const tools = [];
-  for (const tool of reply.result.tools) {
+  for (const [index, tool] of reply.result.tools.entries()) {
     const name = String(tool?.name);
     const record = (decision: "block" | "flag", reason: string) =>
       writeAudit({ dir: "toHost", method: "tools/list", tool: name, decision, reason });
     const howToApprove = `If you trust it, run: mcp-guard approve ${name}`;
 
-    const reason = inspectTool(tool, serverName);
+    // Your policy denies it: hide it. It has a pin now, so it does not look
+    // "added later" when you change your policy.
+    if (policy && checkTool(name, policy)) continue;
+
+    const reason = inspectTool(tool, serverName, pinProblems[index]);
     if (reason) {
       log(`ALERT: tool "${name}" is blocked: ${reason}. ${howToApprove}`);
       record("block", reason);
@@ -200,6 +238,8 @@ async function checkToolList(reply: any) {
     tools.push(tool);
   }
   removeWaiting(fineNow);
+  // Only now: before this, they were not checked. (The bad ones are in blockedTools.)
+  for (const name of toolNames) listedTools.add(name);
   return { ...reply, result: { ...reply.result, tools } };
 }
 
@@ -290,7 +330,7 @@ async function checkFromServer({ text, tooLong }: Line) {
 
   if (request?.method === "tools/list" && kind === "success") {
     writeAudit({ event: "finished", id, dir: "toServer", method: request.method, decision: "forward", ms });
-    return sendToHost(await checkToolList(msg));
+    return sendToHost(await checkToolList(msg, request.isNextPage === true));
   }
 
   // Anything else the server sends can reach the AI too, so read it.

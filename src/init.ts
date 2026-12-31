@@ -7,7 +7,10 @@
 // A server in such a settings file looks like this:
 //   "files": { "command": "npx", "args": ["-y", "some-server"] }
 // and with Guard in front of it, like this:
-//   "files": { "command": "node", "args": ["cli.js", "--added-by-init", "--", "npx", "-y", "some-server"] }
+//   "files": { "command": "node", "args": ["cli.js", "--env=", "--added-by-init", "--", "npx", "-y", "some-server"] }
+//
+// After "--env=" come the names (not the values) of the variables in the "env"
+// of the server. Guard only passes those on, and a few harmless ones like PATH.
 //
 // So undo needs no memory: the old command is everything after "--". Changes
 // that you made to the file in the meantime are kept.
@@ -31,12 +34,30 @@ export function isWrapped(server: Server): boolean {
   return Array.isArray(server.args) && server.args.includes(MARK) && server.args.includes("--");
 }
 
+const envNames = (server: Server) => Object.keys(server.env ?? {});
+
+// Guard is already there. But an older version did not write "--env=" yet, or
+// you added a variable since then. Returns undefined if it is up to date.
+function update(server: Server): Server | undefined {
+  const args = server.args as unknown[];
+  const isOption = (arg: unknown) => typeof arg === "string" && arg.startsWith("--env=");
+  const guardArgs = args.slice(0, args.indexOf("--"));
+  const old = guardArgs.find(isOption) as string | undefined;
+  const oldNames = old?.slice("--env=".length).split(",").filter(Boolean) ?? [];
+  const option = "--env=" + [...new Set([...oldNames, ...envNames(server)])].join(",");
+  if (option === old) return undefined;
+
+  const others = guardArgs.filter((arg) => !isOption(arg) && arg !== MARK);
+  return { ...server, args: [...others, option, MARK, ...args.slice(args.indexOf("--"))] };
+}
+
 // Returns the changed server, or undefined if there is nothing to do.
 export function wrap(server: Server, guard: Start): Server | undefined {
   // No command = a server with a web address. Guard can't protect those yet.
-  if (typeof server?.command !== "string" || isWrapped(server)) return undefined;
+  if (typeof server?.command !== "string") return undefined;
+  if (isWrapped(server)) return update(server);
   const args = Array.isArray(server.args) ? server.args : [];
-  return { ...server, command: guard.command, args: [...guard.args, MARK, "--", server.command, ...args] };
+  return { ...server, command: guard.command, args: [...guard.args, "--env=" + envNames(server).join(","), MARK, "--", server.command, ...args] };
 }
 
 export function unwrap(server: Server): Server | undefined {
@@ -105,6 +126,10 @@ const DEFAULT_POLICY = `# Your MCP Guard rules. They count for every server behi
 # The only folders that tools may touch:
 # paths:
 #   roots: ["C:/Users/you/projects"]
+
+# Servers don't get your environment variables, because those can hold keys.
+# Is there one that all your servers need? Then allow it here:
+# env: [HTTPS_PROXY]
 
 # What to do with suspicious answers and tools?
 #   warn:  pass them along, with a warning (the default)
@@ -238,7 +263,7 @@ export async function runInit(action: "init" | "undo", args: string[]): Promise<
   }
 
   console.log("\nClose these apps first. Otherwise they can write their old settings back.");
-  const question = action === "init" ? "Put Guard in front of these servers?" : "Take Guard away from these servers?";
+  const question = action === "init" ? "Put Guard in front of these servers (or update it, if it is already there)?" : "Take Guard away from these servers?";
   if (!args.includes("--yes") && !(await sayYes(question))) return 0;
 
   for (const file of todo) {
@@ -263,6 +288,7 @@ export async function runInit(action: "init" | "undo", args: string[]): Promise<
       }
     }
     console.log("Done. Start your AI app again. To go back: mcp-guard undo");
+    console.log("A server now only gets the environment variables in its own settings. Does it need another one? See \"Environment variables\" in the README.");
     console.log("Will you add another server later? Then run mcp-guard init again, or Guard does not protect it.");
   } else {
     console.log("Done. Start your AI app again.");

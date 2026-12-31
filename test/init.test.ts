@@ -40,7 +40,7 @@ it("puts Guard in front of every local server, and undo puts it back", () => {
   expect(after.mcpServers.files).toEqual({
     ...settings.mcpServers.files,
     command: process.execPath,
-    args: [CLI, "--no-classifier", "--added-by-init", "--", "npx", "-y", "some-server", "--", "x"],
+    args: [CLI, "--no-classifier", "--env=KEY", "--added-by-init", "--", "npx", "-y", "some-server", "--", "x"],
   });
   expect(after.mcpServers.web).toEqual(settings.mcpServers.web); // Guard can't protect this one
   expect(after.projects["C:/work"].mcpServers.db.args.slice(-2)).toEqual(["--", "node"]);
@@ -80,4 +80,23 @@ it("changes nothing without a yes, or if the file is broken", () => {
   fs.writeFileSync(file, "{ oops");
   expect(run("init", "--yes").stdout).toContain("skipped");
   expect(fs.readFileSync(file, "utf8")).toBe("{ oops");
+});
+
+it("adds the names of the variables when you run it again", () => {
+  const guard = [CLI, "--policy", "my.yaml", "--added-by-init", "--", "npx", "x"]; // from version 0.2
+  const server = { command: process.execPath, args: guard, env: { KEY: "abc" } };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { files: server } }));
+  const args = () => JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.files.args;
+
+  run("init", "--yes", "--no-classifier");
+  expect(args()).toEqual([CLI, "--policy", "my.yaml", "--env=KEY", "--added-by-init", "--", "npx", "x"]);
+  expect(run("init", "--yes", "--no-classifier").stdout).toContain("nothing to change");
+
+  const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+  settings.mcpServers.files.env.OTHER = "def";
+  fs.writeFileSync(file, JSON.stringify(settings));
+  run("init", "--yes", "--no-classifier");
+  expect(args()).toContain("--env=KEY,OTHER");
+  run("undo", "--yes");
+  expect(args()).toEqual(["x"]);
 });

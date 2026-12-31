@@ -178,7 +178,7 @@ describe("the whole Guard", () => {
     child = spawn(
       process.execPath,
       [tsx, guard, "--policy", "policy.yaml", "--no-classifier", "--", process.execPath, tsx, server],
-      { cwd: base, env: { ...process.env, MCP_GUARD_HOME: base }, stdio: ["pipe", "pipe", "ignore"] },
+      { cwd: base, env: { ...process.env, MCP_GUARD_HOME: path.join(base, "home") }, stdio: ["pipe", "pipe", "ignore"] },
     );
     const replies = readline.createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
 
@@ -201,7 +201,7 @@ describe("the whole Guard", () => {
     expect(call.result.isError).toBe(true);
     expect(call.result.content[0].text).toBe('Blocked by MCP Guard: tool "echo" is on the deny list');
 
-    const audit = fs.readFileSync(path.join(base, "audit.jsonl"), "utf8").trim().split("\n");
+    const audit = fs.readFileSync(path.join(base, "home", "audit.jsonl"), "utf8").trim().split("\n");
     expect(JSON.parse(audit.at(-1)!)).toMatchObject({
       method: "tools/call",
       tool: "echo",

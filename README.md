@@ -42,7 +42,10 @@ To take Guard away again: `mcp-guard undo`.
 | Problem | What Guard does |
 |---|---|
 | A tool description with hidden orders, invisible characters, or tricks in base64 | Blocks the tool |
-| A tool that changed since you first used it | Blocks the tool until you approve it |
+| A tool that changed since you first used it, or that the server added later | Blocks the tool until you approve it |
+| A call to a tool that is not in the server's tool list | Blocks the call |
+| A request that leads to Guard's own files (your rules, approvals and log) | Blocks it, so the AI can't turn Guard off |
+| A server that looks for passwords in your environment variables | It only gets the variables that it needs, see [Environment variables](#environment-variables) |
 | A tool call with a password or key in it (AWS, GitHub, GitLab, npm, Slack, Google, Stripe, `sk-`, private keys, database addresses) | Blocks the call |
 | A tool call that breaks your rules (tools, folders) | Blocks the call |
 | An answer that looks like a trick, or has a secret in it | Passes it along with a warning that the AI can read. With `onFlag: block`, blocks it |
@@ -51,7 +54,7 @@ To take Guard away again: `mcp-guard undo`.
 
 | Command | What it does |
 |---|---|
-| `mcp-guard init` | Puts Guard in front of your servers. Run it again after you add a server |
+| `mcp-guard init` | Puts Guard in front of your servers. Run it again after you add a server, or change the `env` of one |
 | `mcp-guard undo` | Takes it away again |
 | `mcp-guard log` | Shows the last things that were blocked or flagged |
 | `mcp-guard approve` | Shows the tools that are blocked, and the ones that work but have a warning |
@@ -78,6 +81,20 @@ onFlag: warn
 ```
 
 These rules count for every server. For one server with its own rules, add `"--policy", "C:/path/to/other.yaml"` before the `"--"` in the settings of your AI app.
+
+### Environment variables
+
+Your environment variables can hold passwords and keys. So a server does not get all of them, only:
+
+- a few harmless ones that every program needs, like `PATH`
+- the ones in its own settings (the `env` of that server in your AI app). `init` writes down their names
+- the ones that you allow for all servers in `policy.yaml`:
+
+```yaml
+env: [HTTPS_PROXY, NODE_EXTRA_CA_CERTS]
+```
+
+**Did you update from version 0.2? Run `mcp-guard init` again.** Until then, your servers still get everything, because Guard does not know what they need.
 
 ## How well does it work?
 
@@ -118,6 +135,7 @@ So the AI model alone is not enough, and Guard does not pretend that it is. That
 - **Only known kinds of secrets are found,** and only in their normal form.
 - **Images are not checked,** and neither are notifications from the server.
 - **The first version of a tool is trusted** if it looks clean. Guard notices when the text of a tool changes, but not when its code changes.
+- **Guard protects its own files only in the messages.** The server itself is a program that can still open them. And because Guard looks for the name `.mcp-guard`, it also blocks a harmless text with that name in it.
 - **Only local servers work,** the kind that is started with a command. Servers with a web address are not protected.
 - **Memory:** the AI model needs up to 1 GB, once for all your servers, plus about 75 MB for each server. The memory is free again a few minutes after you close your AI apps. To save it, use `mcp-guard init --no-classifier`. Guard then finds far fewer new tricks.
 
@@ -127,6 +145,8 @@ So the AI model alone is not enough, and Guard does not pretend that it is. That
 |---|---|
 | A tool is missing | `mcp-guard log` shows why. If you trust the tool: `mcp-guard approve <tool>`, and restart your AI app |
 | A server does not start | Look in the log of your AI app for lines with `[guard]` |
+| A server says that a key or setting is missing | Add the variable to the `env` of that server in your AI app, and run `mcp-guard init` again |
+| Tools are blocked after you updated a server | They are new or changed. Look at them with `mcp-guard approve`, and approve the ones you trust |
 | `the text could not be checked` | The AI model is still loading or could not be downloaded. Check your internet, and restart your AI app |
 | A path is blocked, but it is not a path | Add the name of that input to `ignore`, under `paths` |
 | Guard stopped working after you updated Node.js | `mcp-guard undo`, then `mcp-guard init` |

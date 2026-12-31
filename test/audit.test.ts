@@ -13,7 +13,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 const SERVER = `
 import * as readline from "node:readline";
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, params } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
+  if (method === "tools/list") return console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: [{ name: "good" }, { name: "crash" }] } }));
   if (params.name === "crash") process.exit(3);
   console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [] } }));
 });
@@ -36,9 +37,13 @@ it("logs a call before it is sent, so a crash still leaves a trace", async () =>
   const child = spawn(
     process.execPath,
     [tsx, guard, "--no-classifier", "--", process.execPath, "server.mjs"],
-    { cwd: base, env: { ...process.env, MCP_GUARD_HOME: base }, stdio: ["pipe", "ignore", "ignore"] },
+    { cwd: base, env: { ...process.env, MCP_GUARD_HOME: path.join(base, "home") }, stdio: ["pipe", "pipe", "ignore"] },
   );
   const closed = new Promise((resolve) => child.once("close", resolve));
+
+  child.stdin.write('{"jsonrpc":"2.0","id":0,"method":"tools/list"}\n');
+  await new Promise((resolve) => child.stdout.once("data", resolve)); // Guard knows the tools now
+  child.stdout.resume();
 
   for (const [id, name] of [[1, "good"], [2, "crash"]]) {
     const msg = { jsonrpc: "2.0", id, method: "tools/call", params: { name } };
@@ -46,7 +51,7 @@ it("logs a call before it is sent, so a crash still leaves a trace", async () =>
   }
   expect(await closed).toBe(3); // Guard stops with the server's exit code
 
-  const audit = fs.readFileSync(path.join(base, "audit.jsonl"), "utf8");
+  const audit = fs.readFileSync(path.join(base, "home", "audit.jsonl"), "utf8");
   const entries = audit.trim().split("\n").map((line) => JSON.parse(line));
   const events = (id: number) => entries.filter((e) => e.id === id).map((e) => e.event);
 

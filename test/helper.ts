@@ -17,7 +17,8 @@ export function removeFolder(folder: string) {
 }
 
 // A small server. "code" is what it does with each message: { id, method, params }.
-export function writeServer(folder: string, code: string): string[] {
+// "tools" are the names in its tool list. Leave it out if "code" answers tools/list.
+export function writeServer(folder: string, code: string, tools?: string[]): string[] {
   const file = path.join(folder, "server.mjs");
   fs.writeFileSync(file, `
     import * as readline from "node:readline";
@@ -25,16 +26,18 @@ export function writeServer(folder: string, code: string): string[] {
     const text = (id, text) => send({ id, result: { content: [{ type: "text", text }] } });
     readline.createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params, error } = JSON.parse(line);
+      const tools = ${JSON.stringify(tools ?? null)};
+      if (tools && method === "tools/list") return send({ id, result: { tools: tools.map((name) => ({ name, description: "A tool" })) } });
       ${code}
     });
   `);
   return [process.execPath, file];
 }
 
-export function startGuard(home: string, server: string[], options: string[] = ["--no-classifier"], cwd = home) {
+export function startGuard(home: string, server: string[], options: string[] = ["--no-classifier"], cwd = os.tmpdir(), env: NodeJS.ProcessEnv = {}) {
   const child = spawn(process.execPath, [CLI, ...options, "--", ...server], {
     cwd,
-    env: { ...process.env, MCP_GUARD_HOME: home },
+    env: { ...process.env, MCP_GUARD_HOME: home, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let log = "";

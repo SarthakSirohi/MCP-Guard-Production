@@ -5,12 +5,26 @@
 // knows how to start those, and how to pass strange arguments safely.
 
 import { spawnSync, type ChildProcess } from "node:child_process";
+import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import spawn from "cross-spawn";
 
 const isWindows = process.platform === "win32";
 
-export function startServer(command: string, args: string[]): ChildProcess {
+// The environment variables for the server. Your own can hold passwords and
+// keys, so a server only gets a few harmless ones, like PATH, and the "names"
+// that you allow. A name that is not set is left out.
+export function serverEnvironment(names: string[]): Record<string, string> {
+  const env = getDefaultEnvironment();
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+export function startServer(command: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess {
   return spawn(command, args, {
+    env,
     // [stdin, stdout, stderr]
     //   "pipe"    = give Guard a pipe, so we can write to it / read from it
     //   "inherit" = share Guard's own stderr, so the server's logs still show

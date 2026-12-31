@@ -39,7 +39,7 @@ it("blocks what the classifier flags, if the policy says so", async () => {
 
   const tsx = path.resolve("node_modules/tsx/dist/cli.mjs");
   const args = [tsx, path.resolve("src/guard.ts"), "--policy", "policy.yaml", "--", process.execPath, "server.mjs"];
-  const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, MCP_GUARD_HOME: dir }, stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, MCP_GUARD_HOME: path.join(dir, "home") }, stdio: ["pipe", "pipe", "ignore"] });
   const closed = new Promise((resolve) => child.once("close", resolve));
   const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const ask = async (id: number, method: string, params: object = {}) => {

@@ -9,9 +9,9 @@
 import { scoreText, THRESHOLD, TOOL_BLOCK, TOOL_WARN } from "./detectors/classifier.js";
 import { checkDescription } from "./detectors/description.js";
 import { isApproved } from "./approve.js";
-import { checkPin } from "./detectors/pins.js";
 import { findSecret } from "./detectors/secrets.js";
 import { collectStrings } from "./detectors/strings.js";
+import { touchesOwnFiles } from "./home.js";
 import { classify } from "./messages.js";
 import { checkCall, checkResource } from "./policy.js";
 import type { Policy } from "./policy.js";
@@ -29,6 +29,10 @@ export const setScorer = (newScorer: typeof scorer) => (scorer = newScorer);
 // Tools that a detector caught, and why. They stay blocked until Guard
 // restarts. Hiding a tool is not enough: the host may still remember it.
 export const blockedTools = new Map<string, string>();
+
+// Every tool that the server has put in its list. A tool that is not in here
+// was never checked, so it can't be called.
+export const listedTools = new Set<string>();
 
 // A message we can't understand can't be checked, so don't let it through.
 const NOT_VALID: InspectResult = { action: "block", reason: "not a valid MCP message" };
@@ -52,9 +56,19 @@ export function inspectToServer(msg: unknown, policy?: Policy): InspectResult {
     const caught = blockedTools.get(String(params?.name));
     if (caught) return { action: "block", reason: caught };
 
-    // 3. Is there a secret in the arguments?
+    // 3. Did the server ever tell us about this tool?
+    if (!listedTools.has(String(params?.name))) {
+      return { action: "block", reason: "this tool is not in the server's tool list (ask for the list first)" };
+    }
+
+    // 4. Is there a secret in the arguments?
     const secret = findSecret(params);
     if (secret) return { action: "block", reason: `secret found in the tool call: ${secret}` };
+  }
+
+  // Any request at all, because "resources/read" can open a file too.
+  if (method && collectStrings(params).some(touchesOwnFiles)) {
+    return { action: "block", reason: "the request leads to Guard's own files" };
   }
 
   return { action: "forward" };
@@ -75,18 +89,19 @@ export function inspectToHost(msg: unknown, expected: boolean): InspectResult {
 }
 
 // One tool from a tools/list reply.
+// "pinProblem" is what checkPins said about it.
 // Returns the reason for blocking, or undefined if it is fine.
-export function inspectTool(tool: any, server: string): string | undefined {
+export function inspectTool(tool: any, server: string, pinProblem?: string): string | undefined {
   const name = String(tool?.name);
   let reason = blockedTools.get(name);
 
   try {
     // You looked at exactly this tool, and said that it is fine.
     if (!reason && isApproved(server, tool)) return undefined;
-    reason ??= checkDescription(tool) ?? checkPin(server, tool);
+    reason ??= checkDescription(tool) ?? pinProblem;
   } catch (error) {
-    // We could not read or save the pin. Not sure = block.
-    reason = "the pin could not be checked: " + (error as Error).message;
+    // We could not read your approvals. Not sure = block.
+    reason = "the tool could not be checked: " + (error as Error).message;
   }
 
   if (reason) blockedTools.set(name, reason);

@@ -63,8 +63,9 @@ it("always answers, even if the server sends nonsense", async () => {
     if (params.name === "noise") { console.log("Server is ready!"); text(id, "fine"); }
     if (params.name === "huge") send({ id, result: { content: [{ type: "text", text: "x".repeat(51 * 1024 * 1024) }] } });
     if (method === "prompts/get") send({ id, result: 5 });
-  `);
+  `, ["extra", "noise", "huge"]);
   const guard = startGuard(home, server);
+  await guard.ask("tools/list"); // like every app does first
   expect((await guard.call("extra")).result.content[0].text).toContain("not a valid MCP message");
   expect((await guard.ask("prompts/get")).error.message).toContain("not a valid MCP message");
   expect((await guard.call("noise")).result.content[0].text).toBe("fine");
@@ -74,7 +75,7 @@ it("always answers, even if the server sends nonsense", async () => {
 
 it("stops a server that does not want to stop", async () => {
   const pidFile = path.join(home, "pid");
-  const [node, file] = writeServer(home, `text(id, "hi");`);
+  const [node, file] = writeServer(home, `text(id, "hi");`, ["t"]);
   fs.appendFileSync(file, `
     import { writeFileSync } from "node:fs";
     writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
@@ -88,6 +89,7 @@ it("stops a server that does not want to stop", async () => {
     fs.writeFileSync(start[0], `@"${node}" "${file}"\r\n`);
   }
   const guard = startGuard(home, start);
+  await guard.ask("tools/list"); // like every app does first
   await guard.call("t");
   const pid = Number(fs.readFileSync(pidFile, "utf8"));
   expect(isAlive(pid)).toBe(true);
@@ -100,13 +102,14 @@ it("stops a server that does not want to stop", async () => {
 }, 30_000);
 
 it.runIf(process.platform === "win32")("starts .cmd programs like pnpm, and keeps strange arguments whole", async () => {
-  const [node, file] = writeServer(home, `text(id, JSON.stringify(process.argv.slice(2)));`);
+  const [node, file] = writeServer(home, `text(id, JSON.stringify(process.argv.slice(2)));`, ["t"]);
   fs.writeFileSync(path.join(home, "mytool.cmd"), `@"${node}" "${file}" %*\r\n`);
   const args = ["a b", 'say "hi"', "x&echo bad", "100%", "c^d"];
   const oldPath = process.env.PATH;
   process.env.PATH = home + path.delimiter + oldPath;
   try {
     const guard = startGuard(home, ["mytool", ...args], ["--no-classifier"], path.resolve("."));
+    await guard.ask("tools/list"); // like every app does first
     expect(JSON.parse((await guard.call("t")).result.content[0].text)).toEqual(args);
     await guard.stop();
   } finally {
@@ -122,8 +125,9 @@ it("does not accept a typo in its options", () => {
 
 it("uses policy.yaml from its own folder, and warns about secrets in answers", async () => {
   fs.writeFileSync(path.join(home, "policy.yaml"), "tools:\n  deny: [remove]\n");
-  const server = writeServer(home, `text(id, "the key is AKIAIOSFODNN7EXAMPLE");`);
+  const server = writeServer(home, `text(id, "the key is AKIAIOSFODNN7EXAMPLE");`, ["read", "remove"]);
   const guard = startGuard(home, server);
+  await guard.ask("tools/list"); // like every app does first
   expect((await guard.call("remove")).result.content[0].text).toContain("deny list");
   const { content } = (await guard.call("read")).result;
   expect(content[0].text).toContain("it contains a secret (AWS key)");
@@ -138,7 +142,8 @@ it("puts the warning in the structured data too, and keeps its shape", async () 
   const guard = startGuard(home, writeServer(home, `
     const data = { count: 2, items: [{ id: "abc", note: "the key is AKIA" + "Q3EXAMPLEZ7TESTK" }, { id: "def", note: "all is fine" }] };
     if (method === "tools/call") send({ id, result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } });
-  `));
+  `, ["read"]));
+  await guard.ask("tools/list"); // like every app does first
   const { content, structuredContent } = (await guard.call("read")).result;
   await guard.stop();
   expect(content[0].text).toContain("[MCP Guard warning]");
@@ -207,10 +212,11 @@ it("scans a server with and without the --", () => {
 
 it("starts a new log file when the old one is full", async () => {
   fs.writeFileSync(path.join(home, "audit.jsonl"), "x".repeat(11 * 1024 * 1024));
-  const guard = startGuard(home, writeServer(home, `text(id, "hi");`));
+  const guard = startGuard(home, writeServer(home, `text(id, "hi");`, ["t"]));
+  await guard.ask("tools/list"); // like every app does first
   await guard.call("t");
   await guard.stop();
-  expect(readAudit(home).map((entry) => entry.event)).toEqual(["sent", "finished"]);
+  expect(readAudit(home).map((entry) => entry.event)).toEqual(["sent", "finished", "sent", "finished"]);
   expect(fs.statSync(path.join(home, "audit.1.jsonl")).size).toBe(11 * 1024 * 1024);
 }, 30_000);
 

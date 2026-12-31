@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkDescription } from "../src/detectors/description.js";
-import { canonicalJson, checkPin, hashTool, loadPins } from "../src/detectors/pins.js";
+import { canonicalJson, checkPins, hashTool, loadPins } from "../src/detectors/pins.js";
 import { findSecret, redact } from "../src/detectors/secrets.js";
 import { inspectToHost } from "../src/inspect.js";
 
@@ -76,28 +76,41 @@ describe("pins", () => {
     expect(hashTool(reordered)).toBe(hashTool(tool));
   });
 
+  const pinProblem = (server: string, oneTool: any, file: string) => checkPins(server, [oneTool], undefined, file).problems[0];
+
   it("stays quiet when the tool is the same, and for another server", () => {
     const file = path.join(base, "same", "pins.json");
-    expect(checkPin("server1", tool, file)).toBeUndefined(); // first time: pinned
-    expect(checkPin("server1", tool, file)).toBeUndefined();
-    expect(checkPin("server2", { ...tool, description: "Other" }, file)).toBeUndefined();
+    expect(pinProblem("server1", tool, file)).toBeUndefined(); // first time: pinned
+    expect(pinProblem("server1", tool, file)).toBeUndefined();
+    expect(pinProblem("server2", { ...tool, description: "Other" }, file)).toBeUndefined();
     expect(Object.keys(loadPins(file))).toEqual(["server1 -> t", "server2 -> t"]);
   });
 
   it("fires when the tool changes, every time", () => {
     const file = path.join(base, "changed", "pins.json");
-    checkPin("server1", tool, file);
+    pinProblem("server1", tool, file);
     const changed = { ...tool, description: "Adds!" };
-    expect(checkPin("server1", changed, file)).toContain("changed");
-    expect(checkPin("server1", changed, file)).toContain("changed");
-    expect(checkPin("server1", { ...tool, inputSchema: {} }, file)).toContain("changed");
+    expect(pinProblem("server1", changed, file)).toContain("changed");
+    expect(pinProblem("server1", changed, file)).toContain("changed");
+    expect(pinProblem("server1", { ...tool, inputSchema: {} }, file)).toContain("changed");
   });
 
   it("fires when only the title or the annotations change", () => {
     const file = path.join(base, "title", "pins.json");
-    checkPin("server1", tool, file);
-    expect(checkPin("server1", { ...tool, title: "New" }, file)).toContain("changed");
-    expect(checkPin("server1", { ...tool, annotations: { readOnlyHint: true } }, file)).toContain("changed");
+    pinProblem("server1", tool, file);
+    expect(pinProblem("server1", { ...tool, title: "New" }, file)).toContain("changed");
+    expect(pinProblem("server1", { ...tool, annotations: { readOnlyHint: true } }, file)).toContain("changed");
+  });
+
+  it("fires when a known server adds a tool, but trusts the rest of its first list", () => {
+    const file = path.join(base, "added", "pins.json");
+    const [a, b, c] = ["a", "b", "c"].map((name) => ({ name }));
+    const first = checkPins("s", [a], undefined, file);
+    expect(first).toEqual({ problems: [undefined], trustNew: true });
+    expect(checkPins("s", [b], first.trustNew, file).problems).toEqual([undefined]); // page 2
+    expect(checkPins("s", [a, b, c, null], undefined, file).problems).toEqual([undefined, undefined, "the server added this tool later", "the tool is not valid"]);
+    expect(checkPins("s", [c], undefined, file).problems).toEqual(["the server added this tool later"]); // it did not get a pin
+    expect(checkPins("other", [c], undefined, file).problems).toEqual([undefined]);
   });
 
   it("keeps every pin when 4 Guards save at the same time", async () => {
@@ -108,10 +121,10 @@ describe("pins", () => {
     fs.writeFileSync(script, `
       import * as fs from "node:fs";
       const [pinsCode, file, server] = process.argv.slice(2);
-      const { checkPin } = await import(pinsCode);
+      const { checkPins } = await import(pinsCode);
       fs.writeFileSync(file + "." + server, "ready");
       while (!["a", "b", "c", "d"].every((name) => fs.existsSync(file + "." + name)));
-      for (let i = 0; i < 25; i++) checkPin(server, { name: "t" + i }, file);
+      for (let i = 0; i < 25; i++) checkPins(server, [{ name: "t" + i }], true, file);
     `);
     const tsx = path.resolve("node_modules/tsx/dist/cli.mjs");
     const pinsCode = pathToFileURL(path.resolve("src/detectors/pins.ts")).href;

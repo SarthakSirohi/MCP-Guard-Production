@@ -19,6 +19,10 @@ paths:
   args: [path, paths, source, destination]
   # ignore: [route]
 
+# Servers only get a few harmless environment variables, like PATH. Do yours
+# need another one? Write its NAME here, never its value.
+# env: [HTTPS_PROXY]
+
 # What if the AI model flags something?
 #   warn:  pass it along, with a warning for you and for the AI (the default)
 #   block: do not pass it along. Safer, but it is sometimes wrong.

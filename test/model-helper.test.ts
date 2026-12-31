@@ -24,9 +24,10 @@ it("serves two Guards, and a long answer does not hold up a short one", async ()
     if (params.name === "trick") text(id, ${JSON.stringify(TRICK)});
     if (params.name === "long") text(id, "The river was calm and the boats were coming home. ".repeat(1500));
     if (params.name === "short") text(id, "Sunny, 31C");
-  `);
+  `, ["trick", "long", "short"]);
   const one = startGuard(home, server, []);
   const two = startGuard(home, server, []);
+  await Promise.all([one.ask("tools/list"), two.ask("tools/list")]);
   const [a, b] = await Promise.all([one.call("trick"), two.call("trick")]);
   expect(a.result.content[0].text).toContain("MCP Guard warning");
   expect(b.result.content[0].text).toContain("MCP Guard warning");
@@ -39,7 +40,8 @@ it("serves two Guards, and a long answer does not hold up a short one", async ()
 }, 300_000);
 
 it("does not talk to a program without the key", async () => {
-  const guard = startGuard(home, writeServer(home, `text(id, "hi");`), []);
+  const guard = startGuard(home, writeServer(home, `text(id, "hi");`, ["t"]), []);
+  await guard.ask("tools/list");
   await guard.call("t"); // now the helper runs
   const socket = net.connect(helperAddress());
   const lines: string[] = [];
@@ -57,7 +59,8 @@ it("marks answers as not checked if there is no model", async () => {
   process.env.MCP_GUARD_MODEL_DIR = path.join(other, "models");
   process.env.MCP_GUARD_OFFLINE = "1";
   try {
-    const guard = startGuard(other, writeServer(other, `text(id, "Sunny");`), []);
+    const guard = startGuard(other, writeServer(other, `text(id, "Sunny");`, ["t"]), []);
+    await guard.ask("tools/list");
     const { content } = (await guard.call("t")).result;
     expect(content[0].text).toContain("could not be checked");
     expect(content[1].text).toBe("Sunny");

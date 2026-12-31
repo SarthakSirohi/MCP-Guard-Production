@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 (2026-12-31)
+
+**After the update, run `mcp-guard init` once more.** It writes down which environment variables each server needs. Until then, your servers still get all of them, like before.
+
+### Safer
+- **A tool that a server adds later is blocked** until you approve it. Before, only a changed tool was blocked. The first time Guard sees a server, it still trusts the tools that look clean.
+- A call to a tool that the server never listed is blocked.
+- A request that leads to Guard's own files (`~/.mcp-guard`, and the file after `--policy`) is blocked. Before, a file server could change your rules or approve a tool.
+- A server only gets a few harmless environment variables, the ones in its own settings, and the ones you allow with `env` in your policy. Before, it got all of yours.
+
+### Good to know
+- Did an update of a server bring new tools? They are blocked now. See them with `mcp-guard approve`.
+- A tool that version 0.2 hid because of your `deny` or `allow` rules has no fingerprint yet. If you allow it later, approve it once.
+
 ## 0.2.1 (2026-12-31)
 
 Problems that a new user runs into.

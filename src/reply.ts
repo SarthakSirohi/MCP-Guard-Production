@@ -1,7 +1,5 @@
 // MCP Guard: messages that Guard writes or changes itself
 
-import { checkTool } from "./policy.js";
-import type { Policy } from "./policy.js";
 import type { RequestId } from "./pending.js";
 
 // The "no" that Guard sends to the host for a blocked tool call.
@@ -69,15 +67,4 @@ function warnInData(data: unknown, warning: string): unknown {
     return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, copy(inner)]));
   };
   return copy(data);
-}
-
-// Take the tools that are not allowed out of a tools/list reply,
-// so the AI model never sees them.
-export function hideDeniedTools(reply: any, policy: Policy) {
-  if (!Array.isArray(reply.result.tools)) return reply; // not a normal list
-
-  const tools = reply.result.tools.filter(
-    (tool: any) => checkTool(String(tool?.name), policy) === undefined,
-  );
-  return { ...reply, result: { ...reply.result, tools } };
 }

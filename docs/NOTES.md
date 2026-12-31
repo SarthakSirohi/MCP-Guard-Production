@@ -344,3 +344,22 @@ The background program could be asked by any program on the computer, or a bad p
 
 - The cutoff for tools went from 0.5 to 0.9. That gives far fewer false alarms, but it also misses more tricks. The numbers are in the README.
 - Two held-out cases are retired, because we changed Guard because of them: `held-out-harmless-key` and `held-out-database-password`. Two new ones took their place. When we wrote those, we expected Guard to fail both.
+
+## Version 0.3: three more holes
+
+We looked at what similar projects do, and tested what Guard let through.
+
+| Problem | Fix | Where |
+|---|---|---|
+| A server could add a bad tool a week later, and Guard trusted it | Only the first list of a server is trusted. After that, a tool without a pin was added later | `checkPins` in `src/detectors/pins.ts` |
+| A tool that the server never listed could be called, and nobody had checked it | Guard remembers every name in the list | `listedTools` in `src/inspect.ts` |
+| A file server could change Guard's rules, pins and approvals | Guard looks at every text in every request | `touchesOwnFiles` in `src/home.ts` |
+| Every server got all your environment variables | It gets a few harmless ones, and the ones that you allow | `serverEnvironment` in `src/server-process.ts` |
+
+### Design choice: the whole list at once
+
+Two apps can start the same server at the same moment. If Guard saved one pin at a time, the second Guard could see half of the list, and block the other half as "added later". So a list is compared and saved in one go, under one lock.
+
+### Design choice: `--env=` in your settings
+
+An AI app gives Guard its own variables and the `env` of the server in one heap. Guard can't see which is which, and a server without its key does not work. So `init` writes the names (not the values) into the settings. If they are not there, because an older version wrote those settings, Guard passes everything and says so in its log.

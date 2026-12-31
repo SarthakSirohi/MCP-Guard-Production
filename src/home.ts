@@ -13,6 +13,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isInside, realLocation } from "./policy.js";
 
 export function homeFolder(): string {
   return process.env.MCP_GUARD_HOME ?? path.join(os.homedir(), ".mcp-guard");
@@ -43,5 +45,44 @@ export function writeWhole(file: string, text: string, mode = 0o600) {
   } catch (error) {
     fs.rmSync(copy, { force: true });
     throw error;
+  }
+}
+
+// Guard's own files. If a tool could change them, it could turn Guard off:
+// delete a pin, approve itself, or take a rule out of the policy.
+const otherFiles: string[] = []; // a policy file can be anywhere
+export function protectFile(file: string) {
+  otherFiles.push(path.resolve(file));
+}
+
+// "C:\\Users\\Me" and "c:/users/me" are the same place on Windows.
+function simplify(text: string): string {
+  return text.replace(/[\\/]+/g, "/").toLowerCase();
+}
+
+// Does this text lead to one of Guard's own files?
+export function touchesOwnFiles(text: string): boolean {
+  const ownFiles = [path.resolve(homeFolder()), path.resolve(modelFolder()), ...otherFiles];
+  let plain = text;
+  try {
+    plain = decodeURIComponent(text); // "%2Emcp-guard" is ".mcp-guard"
+  } catch {
+    // Not an encoded text, so use it as it is.
+  }
+
+  // Step 1: Is the name in the text? Also inside a longer text, like a command.
+  const simple = simplify(plain);
+  if ([".mcp-guard", ...ownFiles.map(simplify)].some((name) => simple.includes(name))) return true;
+
+  // Step 2: Is it a path that gets there another way, like a symlink or "../policy.yaml"?
+  if (plain.length > 32_767 || plain.includes("\n")) return false; // a whole text, not a path
+  try {
+    if (/^file:/i.test(plain)) plain = fileURLToPath(plain);
+    const fullPath = path.resolve(plain.replace(/^~(?=[\\/])/, os.homedir()));
+    if (fullPath.startsWith("\\\\")) return false; // another computer: don't connect to it
+    const real = realLocation(fullPath);
+    return ownFiles.some((file) => isInside(realLocation(file), real));
+  } catch {
+    return false; // not a path at all
   }
 }

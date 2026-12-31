@@ -15,7 +15,7 @@ const HELP = `MCP Guard ${VERSION}: a local guard between your AI app and its MC
   mcp-guard scan -- <command>    check the tools of one server, once
                                  (this RUNS the server: see the README)
 
-  mcp-guard [--policy file] [--no-classifier] -- <command> <args...>
+  mcp-guard [--policy file] [--no-classifier] [--env=NAME,NAME] -- <command> <args...>
                                  start one server behind Guard. Your AI app
                                  does this for you after "init".
 `;

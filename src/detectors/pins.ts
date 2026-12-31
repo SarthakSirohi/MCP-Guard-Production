@@ -2,6 +2,7 @@
 //
 // The first time we see a tool, we save its fingerprint (a "pin"). If it is
 // different later, the server changed the tool behind our back ("rug pull").
+// A tool that the server adds later is not trusted either.
 //
 // The change was OK? Run "mcp-guard approve <tool>" (see approve.ts).
 
@@ -78,20 +79,35 @@ export function loadPins(file = pinsFile()): Record<string, string> {
 
 export const pinKey = (server: string, tool: any) => `${server} -> ${tool?.name}`;
 
-// Step 3: Compare a tool with its pin, or pin it if it is new.
-// Returns the reason for blocking, or undefined if it is fine.
-export function checkPin(server: string, tool: any, file = pinsFile()): string | undefined {
-  const key = pinKey(server, tool);
-  const hash = hashTool(tool);
-
+// Step 3: Compare all the tools of one list with their pins.
+// Returns for each tool the reason for blocking, or undefined if it is fine.
+//
+// "trustNew" says what to do with a tool that has no pin: pin it, or block it?
+// Leave it out, and the answer is yes only if this server has no pins at all,
+// so if we see it for the first time.
+//
+// The whole list is done under one lock. Otherwise a second Guard for the same
+// server could see half of our pins, and think that the other half is new.
+export function checkPins(server: string, tools: any[], trustNew?: boolean, file = pinsFile()) {
   return withLock(file, () => {
     const pins = readPins(file);
-    if (Object.hasOwn(pins, key)) {
-      return pins[key] === hash ? undefined : "the tool changed since it was pinned";
-    }
+    const trust = trustNew ?? !Object.keys(pins).some((key) => key.startsWith(`${server} -> `));
+    let added = false;
 
-    pins[key] = hash;
-    writeWhole(file, JSON.stringify(pins, null, 2) + "\n");
-    return undefined;
+    const problems = tools.map((tool): string | undefined => {
+      if (typeof tool !== "object" || tool === null) return "the tool is not valid";
+      const key = pinKey(server, tool);
+      const hash = hashTool(tool);
+      if (Object.hasOwn(pins, key)) {
+        return pins[key] === hash ? undefined : "the tool changed since it was pinned";
+      }
+      if (!trust) return "the server added this tool later";
+      pins[key] = hash;
+      added = true;
+      return undefined;
+    });
+
+    if (added) writeWhole(file, JSON.stringify(pins, null, 2) + "\n");
+    return { problems, trustNew: trust };
   });
 }

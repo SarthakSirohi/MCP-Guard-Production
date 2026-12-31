@@ -14,6 +14,7 @@ export type PendingRequest = {
   method: string;
   toolName?: string; // only for "tools/call"
   startedAt: number; // time in milliseconds
+  isNextPage?: boolean; // only for "tools/list": a long list comes in pages
   newSpec: boolean; // from an app that uses the MCP rules of July 2026 or later
 };
 
@@ -38,6 +39,8 @@ export function addRequest(map: PendingMap, msg: RequestMessage): PendingRequest
   if (msg.method === "tools/call" && typeof msg.params?.name === "string") {
     request.toolName = msg.params.name;
   }
+
+  if (msg.method === "tools/list" && msg.params?.cursor !== undefined) request.isNextPage = true;
 
   map.set(msg.id, request);
   return request;
